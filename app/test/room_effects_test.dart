@@ -209,4 +209,142 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 40));
   });
+
+  group('video gifts', () {
+    late _Socket socket;
+    var sent = 0;
+
+    Future<void> mount(WidgetTester tester) async {
+      for (final name in ['xyz.luan/audioplayers', 'xyz.luan/audioplayers.global']) {
+        tester.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(MethodChannel(name), (_) async => null);
+      }
+      // No decoder: every clip ends through the still-picture fallback.
+      VideoPlayerPlatform.instance = _Phone(broken: true);
+      socket = _Socket();
+      addTearDown(socket.sent.close);
+      await tester.pumpWidget(_room(GiftAnimationOverlay(
+          socket: socket, resolvePosition: (_) => Offset.zero)));
+    }
+
+    void send(int sender, {String gift = 'g1', int to = 2, int quantity = 1,
+        bool lucky = false}) {
+      socket.sent.add(GiftSendEvent(
+        transactionId: 't${++sent}',
+        senderId: sender,
+        recipientId: to,
+        quantity: quantity,
+        totalCoins: 10,
+        comboCount: 1,
+        broadcast: false,
+        sender: GiftUser(id: sender, name: 's$sender'),
+        recipient: GiftUser(id: to, name: 'r$to'),
+        gift: Gift(
+          id: gift,
+          name: 'Car',
+          iconUrl: '',
+          format: GiftFormat.video,
+          animationUrl: 'https://example.invalid/$gift.mp4',
+          coinCost: 10,
+          tier: GiftTier.medium,
+          animationMs: 3000,
+          isLucky: lucky,
+        ),
+        ts: DateTime(2026),
+      ));
+    }
+
+    /// The line under the clip on screen, null when no clip is up.
+    String? caption(WidgetTester tester) {
+      final texts = tester
+          .widgetList<Text>(find.byType(Text))
+          .map((t) => t.data ?? '')
+          .where((t) => t.startsWith('s'))
+          .toList();
+      expect(find.byType(VideoGiftPlayer).evaluate().length, lessThanOrEqualTo(1));
+      return texts.isEmpty ? null : texts.single;
+    }
+
+    /// Every caption in the order it took the screen.
+    Future<List<String>> playAll(WidgetTester tester) async {
+      final seen = <String>[];
+      for (var i = 0; i < 600; i++) {
+        await tester.pump(const Duration(milliseconds: 500));
+        final now = caption(tester);
+        if (now != null && (seen.isEmpty || seen.last != now)) seen.add(now);
+      }
+      return seen;
+    }
+
+    Future<void> close(WidgetTester tester) async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 90));
+    }
+
+    testWidgets('a second one waits, it does not cut off the first',
+        (tester) async {
+      await mount(tester);
+      send(1);
+      await tester.pump();
+      final first = tester.state(find.byType(VideoGiftPlayer));
+      send(3, gift: 'g2');
+      await tester.pump();
+      expect(tester.state(find.byType(VideoGiftPlayer)), same(first));
+      expect(await playAll(tester), ['s1 أرسل Car إلى r2', 's3 أرسل Car إلى r2']);
+      expect(find.byType(VideoGiftPlayer), findsNothing);
+      await close(tester);
+    });
+
+    testWidgets('a combo waits as one play with its count', (tester) async {
+      await mount(tester);
+      for (var i = 0; i < 6; i++) {
+        send(1);
+      }
+      await tester.pump();
+      expect(await playAll(tester),
+          ['s1 أرسل Car إلى r2', 's1 أرسل ×5 Car إلى r2']);
+      await close(tester);
+    });
+
+    testWidgets('one send to several mics plays once', (tester) async {
+      await mount(tester);
+      for (final mic in [2, 4, 5]) {
+        send(1, to: mic);
+      }
+      await tester.pump();
+      expect(await playAll(tester), ['s1 أرسل Car إلى r2، r4، r5']);
+      await close(tester);
+    });
+
+    testWidgets('the waiting line is bounded', (tester) async {
+      await mount(tester);
+      for (var sender = 1; sender <= 40; sender++) {
+        send(sender);
+      }
+      await tester.pump();
+      final seen = await playAll(tester);
+      // The one on screen plus the newest 12.
+      expect(seen.map((c) => c.split(' ').first),
+          ['s1', for (var i = 29; i <= 40; i++) 's$i']);
+      await close(tester);
+    });
+
+    testWidgets('lucky takes over lucky only, as before', (tester) async {
+      await mount(tester);
+      send(1, lucky: true);
+      await tester.pump();
+      send(3, lucky: true);
+      await tester.pump();
+      expect(caption(tester), startsWith('s3'));
+      send(4, gift: 'g2');
+      await tester.pump();
+      send(5, lucky: true);
+      await tester.pump();
+      expect(caption(tester), startsWith('s3'),
+          reason: 'a paid gift is waiting: the lucky hit joins the line');
+      expect((await playAll(tester)).map((c) => c.split(' ').first),
+          ['s3', 's4', 's5']);
+      await close(tester);
+    });
+  });
 }
