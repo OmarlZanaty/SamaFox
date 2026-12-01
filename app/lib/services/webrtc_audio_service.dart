@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io';
@@ -13,6 +12,7 @@ import '../config/app_config.dart';
 import 'socket_service.dart';
 import 'audio_route.dart';
 import 'crash_reporter.dart';
+import 'mic_share.dart';
 import 'voice_engine.dart';
 
 
@@ -309,64 +309,64 @@ class WebRTCAudioService implements VoiceEngine {
 
   /// Handing the microphone to another app that starts recording.
   ///
-  /// "فويس الواتس مش بيشتغل وانا على المايك": while we capture in
-  /// communication mode Android gives US the microphone, even over the app on
-  /// screen, so a WhatsApp voice note recorded silence — and the mic retry
-  /// above took it straight back if they had won it. The native side reports
-  /// when any other app is recording; we release the capture and the call
-  /// mode, and take both back when their recording ends. The seat and the
-  /// user's mute choice are untouched: to the room this is a short silence.
-  static const MethodChannel _micShare = MethodChannel('samafox/mic_share');
+  /// See [MicShare]. While another app records we release the capture and the
+  /// call mode, and take both back when it ends. A muted speaker and a listener
+  /// hold no capture but do hold the call mode, which silences the other app
+  /// just the same, so they give it up too. The seat and the user's mute choice
+  /// are untouched.
   bool _micYielded = false;
   bool _micShareWatched = false;
+
+  bool get _callModeReleased => MicShare.releaseCallMode(
+        othersRecording: _micYielded,
+        backgrounded: !_appForeground,
+        onMic: !_listenOnly,
+        muted: _isMicMuted,
+      );
+
+  Future<void> _syncVoiceMode() async {
+    if (kIsWeb || !Platform.isAndroid || !_initialized) return;
+    final released = _callModeReleased;
+    if (released) await AudioRoute.instance.setVoiceLive(false);
+    await MicShare.instance.setCallModeReleased(released);
+    if (!released) await AudioRoute.instance.setVoiceLive(true);
+  }
 
   void _watchMicShare() {
     if (_micShareWatched || kIsWeb || !Platform.isAndroid) return;
     _micShareWatched = true;
-    _micShare.setMethodCallHandler((call) async {
-      if (call.method == 'othersRecording') {
-        await _onOthersRecording(call.arguments == true);
-      }
-      return null;
-    });
-    unawaited(_micShare.invokeMethod('watch').catchError((_) => null));
+    MicShare.instance.watch(this, _onOthersRecording);
   }
 
   void _unwatchMicShare() {
     if (!_micShareWatched) return;
     _micShareWatched = false;
-    _micShare.setMethodCallHandler(null);
-    unawaited(_micShare.invokeMethod('unwatch').catchError((_) => null));
-    if (_micYielded) {
-      _micYielded = false;
-      unawaited(_micShare.invokeMethod('restoreCommunication').catchError((_) => null));
-    }
+    _micYielded = false;
+    MicShare.instance.unwatch(this);
   }
 
   Future<void> _onOthersRecording(bool others) async {
     if (!_initialized) return;
     if (others) {
-      // Only a live, unmuted speaker holds the mic; nobody else has one to give.
-      if (_micYielded || _listenOnly || _isMicMuted || _localStream == null) return;
+      if (_micYielded) return;
       _micYielded = true;
-      _log('🎙️ another app is recording — handing the microphone over');
+      _log('another app is recording — handing the microphone over');
       CrashReporter.breadcrumb('mic yielded to another app');
       _stopMicWatchdog();
-      await _releaseLocalMic();
-      // _releaseLocalMic marks the mic muted; the USER did not mute it, and
-      // that is what decides whether it comes back.
-      _isMicMuted = false;
-      try {
-        await _micShare.invokeMethod('yieldCommunication');
-      } catch (_) {}
+      if (_localStream != null) {
+        final wasMuted = _isMicMuted;
+        await _releaseLocalMic();
+        // _releaseLocalMic marks the mic muted; the USER did not mute it, and
+        // that is what decides whether it comes back.
+        _isMicMuted = wasMuted;
+      }
+      await _syncVoiceMode();
     } else {
       if (!_micYielded) return;
       _micYielded = false;
-      _log('🎙️ other recording ended — taking the microphone back');
+      _log('other recording ended — taking the microphone back');
       CrashReporter.breadcrumb('mic taken back');
-      try {
-        await _micShare.invokeMethod('restoreCommunication');
-      } catch (_) {}
+      await _syncVoiceMode();
       if (!_listenOnly && !_isMicMuted) await unmuteAudio();
     }
   }
@@ -389,6 +389,7 @@ class WebRTCAudioService implements VoiceEngine {
       }
     }
     _log('app ${foreground ? 'foreground' : 'background'}');
+    unawaited(_syncVoiceMode());
   }
 
   /// May a recovery run right now? See [_appForeground].
@@ -997,7 +998,8 @@ class WebRTCAudioService implements VoiceEngine {
   /// silent for the whole room while their own UI showed them live.
   Future<void> _ensureSpeakingStream() async {
     _listenOnly = false;
-    if (_localStream == null || _localAudioTrack == null) {
+    // Not while another app is recording: taken back when it ends.
+    if (!_micYielded && (_localStream == null || _localAudioTrack == null)) {
       await _ensureMicReady();
       await _captureLocalStream();
     }
@@ -1088,7 +1090,8 @@ class WebRTCAudioService implements VoiceEngine {
 
 
   Future<void> _applyAndroidAudioRoute({required bool speakerOn}) async {
-    if (kIsWeb || !Platform.isAndroid) return;
+    // Re-routing would take the call mode straight back from the other app.
+    if (kIsWeb || !Platform.isAndroid || _callModeReleased) return;
     try {
       // SPEC52 #3 — automatic: a connected headset wins, else the speaker.
       await AudioRoute.instance.applyAutomatic();
@@ -2026,6 +2029,7 @@ class WebRTCAudioService implements VoiceEngine {
         await _releaseLocalMic();
         debugPrint('🔇 Microphone muted (capture released)');
       }
+      await _syncVoiceMode();
       // ✅ listening mode => speaker ON
       await _applyEchoSafeMode(talking: false);
     } catch (e) {
@@ -2132,6 +2136,7 @@ class WebRTCAudioService implements VoiceEngine {
       // Another app has the mic right now; it comes back, unmuted, the moment
       // their recording ends (see _onOthersRecording).
       if (_micYielded) return;
+      await _syncVoiceMode();
       if (_localStream == null || _localAudioTrack == null) {
         // Mute released the capture (see muteAudio); open it again and put it
         // on every peer. This is also the recovery path after an interruption.

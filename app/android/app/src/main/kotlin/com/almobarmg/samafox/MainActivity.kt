@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.media.AudioRecordingConfiguration
-import android.media.MediaRecorder
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -143,22 +142,22 @@ class MainActivity : FlutterActivity() {
         // Sharing the microphone with other apps ("فويس الواتس مش بيشتغل وانا
         // على المايك"). While we hold the phone in communication mode Android
         // gives US the microphone, even over the app on screen: a WhatsApp voice
-        // note recorded silence. So we watch for anyone else recording — any
-        // source other than VOICE_COMMUNICATION, which is ours (WebRTC and the
-        // screen recorder both use it) — and tell Dart, which hands the mic
-        // over; [yieldCommunication] drops the call mode that gives us priority.
+        // note recorded silence. So every change in who is recording is handed
+        // to Dart (MicShare decides whether it is another app and hands the mic
+        // over); [yieldCommunication] drops the call mode that gives us priority.
         val micShare = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MIC_SHARE_CHANNEL)
         micShareChannel = micShare
         micShare.setMethodCallHandler { call, result ->
             when (call.method) {
                 "watch" -> { watchRecordings(); result.success(true) }
-                "unwatch" -> { unwatchRecordings(); result.success(true) }
+                // Leaving voice: forget the saved mode, never restore it later.
+                "unwatch" -> { unwatchRecordings(); savedAudioMode = null; result.success(true) }
                 "yieldCommunication" -> {
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    if (savedAudioMode == null && am.mode != AudioManager.MODE_NORMAL) {
-                        savedAudioMode = am.mode
-                        am.mode = AudioManager.MODE_NORMAL
-                    }
+                    if (savedAudioMode == null) savedAudioMode = am.mode
+                    // Always written: our own call-mode request can be pending
+                    // while the phone still reports normal (Android 12+).
+                    am.mode = AudioManager.MODE_NORMAL
                     result.success(true)
                 }
                 "restoreCommunication" -> {
@@ -343,7 +342,6 @@ class MainActivity : FlutterActivity() {
 
     private var micShareChannel: MethodChannel? = null
     private var recordingCallback: AudioManager.AudioRecordingCallback? = null
-    private var othersRecording = false
     /** The mode we left when handing the mic over, restored when taking it back. */
     private var savedAudioMode: Int? = null
 
@@ -352,13 +350,17 @@ class MainActivity : FlutterActivity() {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val cb = object : AudioManager.AudioRecordingCallback() {
             override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
-                val others = configs.orEmpty().any {
-                    it.clientAudioSource != MediaRecorder.AudioSource.VOICE_COMMUNICATION &&
-                        !ScreenRecordingEncoder.ownsCapture(it.clientAudioSessionId)
-                }
-                if (others == othersRecording) return
-                othersRecording = others
-                micShareChannel?.invokeMethod("othersRecording", others)
+                val recordings = configs.orEmpty()
+                    .filter { !ScreenRecordingEncoder.ownsCapture(it.clientAudioSessionId) }
+                    .map {
+                        mapOf(
+                            "source" to it.clientAudioSource,
+                            "session" to it.clientAudioSessionId,
+                            "silenced" to (Build.VERSION.SDK_INT >= 29 && it.isClientSilenced),
+                        )
+                    }
+                micShareChannel?.invokeMethod(
+                    "recordings", mapOf("mode" to am.mode, "recordings" to recordings))
             }
         }
         am.registerAudioRecordingCallback(cb, Handler(Looper.getMainLooper()))
@@ -370,7 +372,6 @@ class MainActivity : FlutterActivity() {
         val cb = recordingCallback ?: return
         (getSystemService(Context.AUDIO_SERVICE) as AudioManager).unregisterAudioRecordingCallback(cb)
         recordingCallback = null
-        othersRecording = false
     }
 
     override fun onDestroy() {

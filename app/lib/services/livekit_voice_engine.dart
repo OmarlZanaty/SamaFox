@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter/widgets.dart'
     show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
@@ -15,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'audio_route.dart';
 import 'crash_reporter.dart';
 import 'dio_client.dart';
+import 'mic_share.dart';
 import 'socket_service.dart';
 import 'voice_engine.dart';
 
@@ -70,45 +70,61 @@ class LiveKitVoiceEngine implements VoiceEngine {
         state == AppLifecycleState.detached;
   }
 
+  bool get _callModeReleased => MicShare.releaseCallMode(
+        othersRecording: _micYielded,
+        backgrounded: _backgrounded,
+        onMic: !_listenOnly,
+        muted: _isMicMuted,
+      );
+
   Future<void> _syncVoiceMode() async {
-    // While another app records (a WhatsApp voice note) the call mode is theirs.
-    await AudioRoute.instance.setVoiceLive(_currentRoomId != null &&
-        !_micYielded &&
-        !(_backgrounded && !_listenOnly && _isMicMuted));
+    if (_currentRoomId == null) {
+      await AudioRoute.instance.setVoiceLive(false);
+      return;
+    }
+    // Native first when taking the mode back, so the players write last.
+    final released = _callModeReleased;
+    if (released) await AudioRoute.instance.setVoiceLive(false);
+    await MicShare.instance.setCallModeReleased(released);
+    if (!released) await AudioRoute.instance.setVoiceLive(true);
   }
 
   // ── sharing the microphone with other apps ───────────────────────────────
   //
-  // Client 22/11 «اسجل فويس عادي سواء كاتم مايك او لا»: while the phone is in
-  // call mode (MODE_IN_COMMUNICATION) Android gives US the microphone even over
-  // the app on screen, so a WhatsApp voice note recorded silence — muted or
-  // not. The native side reports when any other app records; we then drop the
-  // call mode and release our capture, and take both back when they finish.
-  // The seat and the user's mute choice are untouched.
-  static const MethodChannel _micShare = MethodChannel('samafox/mic_share');
+  // Client 22/11: record a voice note elsewhere whether muted or not; see
+  // [MicShare]. While another app records we give up the call mode AND the
+  // capture. The seat and the user's mute choice are untouched.
   bool _micYielded = false;
   bool _micShareWatched = false;
 
   void _watchMicShare() {
     if (_micShareWatched || kIsWeb || !Platform.isAndroid) return;
     _micShareWatched = true;
-    _micShare.setMethodCallHandler((call) async {
-      if (call.method == 'othersRecording') {
-        await _onOthersRecording(call.arguments == true);
-      }
-      return null;
-    });
-    unawaited(_micShare.invokeMethod('watch').catchError((_) => null));
+    MicShare.instance.watch(this, _onOthersRecording);
   }
 
   void _unwatchMicShare() {
     if (!_micShareWatched) return;
     _micShareWatched = false;
-    _micShare.setMethodCallHandler(null);
-    unawaited(_micShare.invokeMethod('unwatch').catchError((_) => null));
-    if (_micYielded) {
-      _micYielded = false;
-      unawaited(_micShare.invokeMethod('restoreCommunication').catchError((_) => null));
+    _micYielded = false;
+    MicShare.instance.unwatch(this);
+  }
+
+  /// Mute the publication AND let go of the AudioRecord.
+  ///
+  /// `mute(stopOnMute: true)` alone is not enough: it disposes the Dart track,
+  /// but the RTP sender keeps the native one, and WebRTC goes on recording for
+  /// as long as a sender has a track. That open capture is what left another
+  /// app's voice note silent. Unmute puts a fresh track back on the sender
+  /// (`restartTrack`).
+  Future<void> _releaseCapture() async {
+    final publication = _micPublication;
+    final track = publication?.track;
+    await publication?.mute(stopOnMute: true);
+    try {
+      await track?.sender?.replaceTrack(null);
+    } catch (e) {
+      _log('detaching the mic failed: $e');
     }
   }
 
@@ -123,25 +139,19 @@ class LiveKitVoiceEngine implements VoiceEngine {
       // Stop the capture (kept published, so no seat/track churn) ...
       _micWork = _micWork.then((_) async {
         try {
-          await _micPublication?.mute(stopOnMute: true);
+          await _releaseCapture();
         } catch (e) {
           _log('yield mute failed: $e');
         }
       });
       await _micWork;
       // ... and leave the call mode, which is what gives us the priority.
-      try {
-        await _micShare.invokeMethod('yieldCommunication');
-      } catch (_) {}
       await _syncVoiceMode();
     } else {
       if (!_micYielded) return;
       _micYielded = false;
       _log('other recording ended — taking the microphone back');
       CrashReporter.breadcrumb('lk mic taken back');
-      try {
-        await _micShare.invokeMethod('restoreCommunication');
-      } catch (_) {}
       await _syncVoiceMode();
       if (!_listenOnly && !_wantMuted) await unmuteAudio();
     }
@@ -717,7 +727,7 @@ class LiveKitVoiceEngine implements VoiceEngine {
     return _micWork = _micWork.then((_) async {
       try {
         // Stop capture so another app can acquire the OS microphone.
-        await _micPublication?.mute(stopOnMute: true);
+        await _releaseCapture();
         _isMicMuted = true;
       } catch (e) {
         _log('mute failed: $e');
@@ -832,7 +842,8 @@ class LiveKitVoiceEngine implements VoiceEngine {
   Future<void> reapplyAudioRoute() async {
     if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) return;
     await _syncVoiceMode();
-    if (_backgrounded && !_listenOnly && _isMicMuted) return;
+    // Re-routing would take the call mode straight back from the other app.
+    if (_callModeReleased) return;
     // SPEC52 #3 — automatic: headset (BT/wired) when connected, else speaker.
     await AudioRoute.instance.applyAutomatic();
   }
@@ -895,7 +906,7 @@ class LiveKitVoiceEngine implements VoiceEngine {
       if (track != null) {
         try {
           await track.restartTrack(_captureOptions);
-          if (_isMicMuted) await _micPublication?.mute(stopOnMute: true);
+          if (_isMicMuted) await _releaseCapture();
           _log('noise processing -> $enabled (track restarted in place)');
           return;
         } catch (e) {
