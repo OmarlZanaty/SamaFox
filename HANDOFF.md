@@ -10,8 +10,17 @@ Base 3be2e63 (1.0.81+2089). Committed here, NOT pushed, NOT built, NOT deployed.
 - d708bb5 effects: "remove animations" phones, decoder leak, timeouts, still-picture fallback, `fx` logging.
 - 48558ba tests for lucky counter, admin own agency, graded frames (no behaviour change; lucky economics untouched).
 
+## Review (Opus 5.5, 2026-12-01) — done
+- Production engine: LiveKit for all rooms (memory: voice_engine=livekit since 2026-09-29; not re-checked on the server). Mesh is fallback only.
+- Fixed: 9a5bd0e mesh leaveVoice now unwatches mic share (a yield active at leave refused every unmute in the next room; after a LiveKit room the mesh watch was never re-armed); both engines serialise `_syncVoiceMode`; LiveKit noise-suppression toggle no longer restarts the capture while another app records.
+- Fixed: f55862a deduplicated entrance clip stalled the queue behind it.
+- Fixed: cb7bc6f SVG gift WebView failing asynchronously left an empty view (now shows the icon) + test.
+- Checked, OK: Kotlin by reading (imports, `clientAudioSource`/`clientAudioSessionId` API 24 under the N guard, `isClientSilenced` behind SDK 29, trailing comma OK on Kotlin 2.1, MediaRecorder import removal safe); LiveKit `replaceTrack(null)` + `unmute` → `restartTrack` puts a fresh track back on the sender; video gift stale-attempt guards (no decoder leak), still fallback, single onComplete; covered videos resume via TickerMode; CP heart sprites bounded (trim > 11), no per-frame growth; lucky economics untouched (backend change = one test only).
+- Tests after review: flutter 238 pass / 7 fail (the same 7 pre-existing layout tests); analyze 0 errors; backend tsc OK, luckyBatchThrows passes.
+- Verdict: OK to build via CI (tag), NOT OK to ship before the device tests below pass.
+- Known, not changed (needs devices): any always-on recorder that Android reports with a non-VOICE_COMMUNICATION source (e.g. an OEM voice-wake service) would make the speaker yield and stay silent while the UI shows unmuted. Same rule shipped since 1.0.78 without reports; breadcrumbs `recordings mode=…` show it. Android ≤ 9 cannot detect WhatsApp at all (its start fails before a config is reported).
+
 ## Remaining
-- Different-model review of 3be2e63..HEAD (writer was Sonnet).
 - CI build (first compile check of the Kotlin change in MainActivity.kt), bump version, device tests: voice note (muted / unmuted / listener, then room hears you again); Samsung with "Remove animations" ON + 10 video gifts in a row; CPU in an empty room before/after.
 - Heat/heaviness: looping decor videos still decode; measure, then shrink existing decor files server-side.
 - Store listing (not touched): needs title/descriptions AR+EN, 512x512 icon with square corners (logo.png has black rounded corners), 1024x500 feature graphic (none in repo), new screenshots. `app/web` still says samafox with the default Flutter icon; `docs/aso-plan.md` has the old name.
