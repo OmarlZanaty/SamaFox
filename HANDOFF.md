@@ -1,3 +1,25 @@
+# HANDOFF — idle CPU / heat (2026-12-01, after 1.0.82, not pushed, not built)
+
+Measured on 1.0.82 (Redmi Note 9S): 183% idle on home, ~120-150% in an empty room, 4 ExoPlayers + AAC decoders.
+
+Causes found by reading code, and fixed:
+- `IndexedStack` keeps hidden tabs ticking, so the Profile tab's videos played under Home (`widgets/tab_stack.dart`).
+- Decor players are now opened only once visible (product, profile background, profile frame).
+- Muted decor clips still decoded their sound: they play a copy with the audio track renamed away (`services/silent_video.dart`). Gifts and entrances untouched.
+- `ProductVideoLayer`: one decoder per clip (was one per widget); no longer takes audio focus.
+- `AmbientClock`: one shared timer (separate timers added up towards display rate); home title pulse at 15 fps.
+
+Check on the phone (none of this is proven on a device):
+- CPU on fresh Home and in an empty room; `dumpsys media.metrics` / threads: no `c2.android.aac.decoder` on Home.
+- Video frames, bubbles, banners, profile background/frame still ANIMATE (ExoPlayer accepts the patched file).
+- Profile tab: videos start on first visit, pause on Home, resume. Entrance and gift sound still heard.
+
+Not fixed: `.webm` decor and stream fallback keep their sound track; hidden/covered decor players are paused, not released;
+the home bottom bar's `BackdropFilter` is re-blurred on every animation frame; the rest of the empty-room load needs a profiler.
+Tests: flutter 245 pass / 7 fail (same pre-existing 7); analyze 0 errors. Review by another model still to do.
+
+---
+
 # HANDOFF — client complaints 28/11–1/12 (2026-12-01, branch fix/client-20261119)
 
 Base 3be2e63 (1.0.81+2089). Committed here, NOT pushed, NOT built, NOT deployed. pubspec version not bumped.

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import '../services/silent_video.dart';
 import '../widgets/app_network_image.dart';
 
 /// إطار تزيين الصفحة الشخصية.
@@ -37,8 +37,12 @@ class _ProfileDecorFrameState extends State<ProfileDecorFrame> {
   bool _ready = false;
   int _videoGeneration = 0;
 
-  /// False while another page covers this one: the clip stops decoding.
-  bool _onScreen = true;
+  /// False under a covering page or on a hidden tab: the clip stops decoding.
+  bool _onScreen = false;
+
+  /// The clip is opened only once it can be seen: the profile tab is built
+  /// behind the home page at every start.
+  bool _opened = false;
 
   @override
   void didChangeDependencies() {
@@ -46,15 +50,13 @@ class _ProfileDecorFrameState extends State<ProfileDecorFrame> {
     final onScreen = TickerMode.of(context);
     if (onScreen == _onScreen) return;
     _onScreen = onScreen;
+    if (onScreen && !_opened && widget.isVideo) {
+      _initVideo();
+      return;
+    }
     final controller = _controller;
     if (controller == null || !_ready) return;
     onScreen ? controller.play() : controller.pause();
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.isVideo) _initVideo();
   }
 
   @override
@@ -65,24 +67,19 @@ class _ProfileDecorFrameState extends State<ProfileDecorFrame> {
       _controller?.dispose();
       _controller = null;
       _ready = false;
-      if (widget.isVideo) _initVideo();
+      _opened = false;
+      if (widget.isVideo && _onScreen) _initVideo();
     }
   }
 
   Future<void> _initVideo() async {
+    _opened = true;
     final generation = ++_videoGeneration;
     final url = widget.url;
     try {
-      // Decoration must never fight the room's voice or a background clip.
-      final options = VideoPlayerOptions(mixWithOthers: true);
-      VideoPlayerController c;
-      try {
-        final cached = await DefaultCacheManager().getSingleFile(url);
-        c = VideoPlayerController.file(cached, videoPlayerOptions: options);
-      } catch (_) {
-        c = VideoPlayerController.networkUrl(
-          Uri.parse(url), videoPlayerOptions: options);
-      }
+      // Silent copy, mixing with others: decoration must never fight the
+      // room's voice or the page's own audio.
+      final c = await decorController(url);
       if (!mounted || generation != _videoGeneration) {
         await c.dispose();
         return;

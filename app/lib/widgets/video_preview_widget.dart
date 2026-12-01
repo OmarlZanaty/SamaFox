@@ -1,8 +1,7 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:video_player/video_player.dart';
+
+import '../services/silent_video.dart';
 
 class VideoPreview extends StatefulWidget {
   final String url;
@@ -18,22 +17,28 @@ class _VideoPreviewState extends State<VideoPreview> {
   bool isReady = false;
   bool _disposed = false;
 
+  /// False under a covering page: the clip stops decoding.
+  bool _onScreen = true;
+
   @override
   void initState() {
     super.initState();
     _open();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final onScreen = TickerMode.of(context);
+    if (onScreen == _onScreen) return;
+    _onScreen = onScreen;
+    if (!isReady) return;
+    onScreen ? _controller?.play() : _controller?.pause();
+  }
+
   Future<void> _open() async {
-    VideoPlayerController controller;
-    try {
-      // Cached file first: a second look at the same clip costs no download.
-      final cached = await DefaultCacheManager().getSingleFile(widget.url);
-      controller = VideoPlayerController.file(File(cached.path));
-    } catch (e) {
-      debugPrint('[VideoPreview] cache miss for ${widget.url}, streaming: $e');
-      controller = VideoPlayerController.networkUrl(Uri.parse(widget.url));
-    }
+    // Cached file first: a second look at the same clip costs no download.
+    final controller = await decorController(widget.url);
     if (_disposed) {
       controller.dispose();
       return;
@@ -45,7 +50,7 @@ class _VideoPreviewState extends State<VideoPreview> {
       await controller.initialize();
       if (_disposed) return;
       setState(() => isReady = true);
-      await controller.play();
+      if (_onScreen) await controller.play();
     } catch (e) {
       // A clip this device's decoder refuses (seen as MediaCodecVideoRenderer
       // errors on some phones) is a blank preview, not an uncaught error

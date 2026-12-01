@@ -1,11 +1,9 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
-import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:video_player/video_player.dart';
 
 import '../services/device_tier.dart';
 import '../services/memory_guard.dart';
+import '../services/silent_video.dart';
 
 /// D5 — "جميع المنتجات اضيف (صوره- فيديو)".
 ///
@@ -34,7 +32,7 @@ class ProductVideoLayer extends StatefulWidget {
   final BoxFit fit;
 
   /// Decoders held right now by all product videos, for the memory breadcrumb.
-  static int get activeCount => _ProductVideoLayerState._active;
+  static int get activeCount => _Clip.live.length;
 
   @override
   State<ProductVideoLayer> createState() => _ProductVideoLayerState();
@@ -54,9 +52,99 @@ bool isProductVideoUrl(String? url) {
       path.endsWith('.m4v');
 }
 
+/// One decoder per clip, however many widgets wear it: five chat lines with
+/// the same video bubble used to run five players on the same file.
+class _Clip extends ChangeNotifier {
+  _Clip(this.url);
+
+  static final Map<String, _Clip> live = {};
+
+  final String url;
+  final Set<_ProductVideoLayerState> holders = {};
+  VideoPlayerController? controller;
+  bool ready = false;
+  bool _closed = false;
+
+  Future<void> open() async {
+    try {
+      final c = await decorController(url);
+      if (_closed) {
+        // Everyone left (or memory ran short) while the file loaded.
+        await c.dispose();
+        return;
+      }
+      controller = c;
+      await c.initialize();
+      await c.setVolume(0);
+      await c.setLooping(true);
+      if (_closed) return;
+      ready = true;
+      c.addListener(_stayPaused);
+      sync();
+      notifyListeners();
+    } catch (e) {
+      // Decoration must never break the screen it decorates. It renders as
+      // empty, exactly like a missing image, and the decoder slot goes back.
+      debugPrint('[ProductVideoLayer] $url failed: $e');
+      if (!_closed) _close();
+    }
+  }
+
+  bool get _seen => holders.any((h) => h._onScreen);
+
+  /// Plays while at least one widget showing it can be seen.
+  void sync() {
+    final c = controller;
+    if (c == null || !ready) return;
+    if (_seen && !c.value.isPlaying) {
+      c.play().catchError((Object e) => debugPrint('[ProductVideoLayer] $e'));
+    } else if (!_seen && c.value.isPlaying) {
+      c.pause();
+    }
+  }
+
+  /// The plugin restarts what was playing when the app comes back, even if a
+  /// page has covered it since.
+  void _stayPaused() {
+    if (!_seen && (controller?.value.isPlaying ?? false)) controller!.pause();
+  }
+
+  void release(_ProductVideoLayerState holder, {bool later = false}) {
+    if (!holders.remove(holder)) return;
+    removeListener(holder._onClip);
+    holders.isEmpty ? _close(later: later) : sync();
+  }
+
+  void _close({bool later = false}) {
+    _closed = true;
+    ready = false;
+    if (identical(live[url], this)) live.remove(url);
+    final c = controller;
+    controller = null;
+    if (c == null) return;
+    c.removeListener(_stayPaused);
+    if (!later) {
+      c.dispose();
+      return;
+    }
+    // After the frame that drops the VideoPlayer, not under it (see the seat
+    // effect release in RoomScreen).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Future<void>.delayed(const Duration(milliseconds: 500), c.dispose);
+    });
+  }
+}
+
 class _ProductVideoLayerState extends State<ProductVideoLayer> {
-  VideoPlayerController? _controller;
-  bool _ready = false;
+  _Clip? _clip;
+
+  /// The decoder is asked for once per clip, and only once the layer can be
+  /// seen: the profile tab is built behind the home page at every start.
+  bool _asked = false;
+
+  /// False under a covering page or on a hidden tab: nobody can see the clip,
+  /// so it stops decoding until it is back.
+  bool _onScreen = false;
 
   /// Decoders held right now by ALL product videos (frames, bubbles, banners).
   ///
@@ -73,53 +161,22 @@ class _ProductVideoLayerState extends State<ProductVideoLayer> {
   /// thing drawn a few dozen pixels wide — so three is the ceiling now, and
   /// one on a 2–4 GB phone (05/10, see [DeviceTier]), none under 3 GB (10/10).
   static int get _maxActive => DeviceTier.ultraLite ? 0 : DeviceTier.lite ? 1 : 3;
-  static int _active = 0;
-
-  bool _holdsSlot = false;
-
-  /// False while another page covers this one: nobody can see the clip, so it
-  /// stops decoding until the page is back.
-  bool _onScreen = true;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final onScreen = TickerMode.of(context);
-    if (onScreen == _onScreen) return;
-    _onScreen = onScreen;
-    final controller = _controller;
-    if (controller == null || !_ready) return;
-    onScreen ? controller.play() : controller.pause();
-  }
-
-  void _releaseSlot() {
-    if (_holdsSlot) {
-      _holdsSlot = false;
-      _active--;
-    }
-  }
 
   @override
   void initState() {
     super.initState();
     MemoryGuard.pressure.addListener(_onMemoryPressure);
-    _open();
   }
 
-  /// The phone is short of memory: give the decoder back and show nothing,
-  /// like a clip past the cap. It plays again when this layer is rebuilt for
-  /// another clip or mounted anew.
-  void _onMemoryPressure() {
-    final controller = _controller;
-    if (controller == null) return;
-    _controller = null;
-    _releaseSlot();
-    if (mounted) setState(() => _ready = false);
-    // After the frame that drops the VideoPlayer, not under it (see the seat
-    // effect release in RoomScreen).
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      Future<void>.delayed(const Duration(milliseconds: 500), controller.dispose);
-    });
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _onScreen = TickerMode.of(context);
+    if (_onScreen && !_asked) {
+      _attach();
+    } else {
+      _clip?.sync();
+    }
   }
 
   @override
@@ -128,71 +185,60 @@ class _ProductVideoLayerState extends State<ProductVideoLayer> {
     // A seat can change hands, and the frame with it. Without this the new
     // owner would keep wearing the previous one's clip.
     if (old.url != widget.url) {
-      _controller?.dispose();
-      _controller = null;
-      _releaseSlot();
-      _ready = false;
-      _open();
+      _detach();
+      _asked = false;
+      if (_onScreen) _attach();
     }
   }
 
-  int _openGen = 0;
-
-  Future<void> _open() async {
-    final gen = ++_openGen;
-    if (_active >= _maxActive) {
-      debugPrint('🎞️ [ProductVideoLayer] cap of $_maxActive reached — ${widget.url} not played');
-      return;
-    }
-    _active++;
-    _holdsSlot = true;
-    // Disk-cached copy first so a re-mounted frame/banner does not re-download.
+  void _attach() {
+    _asked = true;
     final url = widget.url;
-    VideoPlayerController controller;
-    try {
-      final cached = await DefaultCacheManager().getSingleFile(url);
-      controller = VideoPlayerController.file(File(cached.path));
-    } catch (_) {
-      controller = VideoPlayerController.networkUrl(Uri.parse(url));
-    }
-    if (!mounted || !_holdsSlot || url != widget.url || gen != _openGen) {
-      // Unmounted (or released under memory pressure) while the file loaded.
-      await controller.dispose();
-      return;
-    }
-    _controller = controller;
-    try {
-      await controller.initialize();
-      await controller.setVolume(0);
-      await controller.setLooping(true);
-      if (!mounted) return;
-      setState(() => _ready = true);
-      if (_onScreen) await controller.play();
-    } catch (e) {
-      // Decoration must never break the screen it decorates. Leave `_ready`
-      // false so this renders as empty, exactly like a missing image — and
-      // hand the decoder slot back, since a failed player plays nothing.
-      debugPrint('🎞️ [ProductVideoLayer] ${widget.url} failed: $e');
-      if (identical(_controller, controller)) {
-        _controller = null;
-        await controller.dispose();
-        _releaseSlot();
+    var clip = _Clip.live[url];
+    final isNew = clip == null;
+    if (isNew) {
+      if (_Clip.live.length >= _maxActive) {
+        debugPrint('[ProductVideoLayer] cap of $_maxActive reached, $url not played');
+        return;
       }
+      clip = _Clip.live[url] = _Clip(url);
     }
+    _clip = clip;
+    clip.holders.add(this);
+    clip.addListener(_onClip);
+    isNew ? clip.open() : clip.sync();
+  }
+
+  void _detach({bool later = false}) {
+    _clip?.release(this, later: later);
+    _clip = null;
+  }
+
+  void _onClip() {
+    if (mounted) setState(() {});
+  }
+
+  /// The phone is short of memory: give the decoder back and show nothing,
+  /// like a clip past the cap. It plays again when this layer is rebuilt for
+  /// another clip or mounted anew.
+  void _onMemoryPressure() {
+    if (_clip == null) return;
+    _detach(later: true);
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     MemoryGuard.pressure.removeListener(_onMemoryPressure);
-    _controller?.dispose();
-    _releaseSlot();
+    _detach();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final controller = _controller;
-    if (!_ready || controller == null) return const SizedBox.shrink();
+    final clip = _clip;
+    final controller = clip?.controller;
+    if (controller == null || !clip!.ready) return const SizedBox.shrink();
     return IgnorePointer(
       child: RepaintBoundary(
         child: FittedBox(

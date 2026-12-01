@@ -6,6 +6,7 @@ import '../providers/locale_provider.dart';
 import '../providers/staff_provider.dart';
 import '../providers/theme_provider.dart';
 import '../theme/app_theme.dart';
+import '../widgets/tab_stack.dart';
 import 'games_hub_screen.dart';
 import 'home_screen.dart';
 import 'profile_screen.dart';
@@ -56,7 +57,7 @@ class _MainNavigationScreenState extends ConsumerState<MainNavigationScreen> {
     final isDarkMode = ref.watch(isDarkModeProvider);
 
     return Scaffold(
-      body: IndexedStack(
+      body: TabStack(
         index: _selectedIndex,
         children: _screens,
       ),

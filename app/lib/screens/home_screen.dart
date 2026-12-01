@@ -61,7 +61,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   /// Drives the gentle pulse of the app name. It never ends, so it runs on the
   /// low-rate clock: at the display's rate it also re-blurred the bottom bar.
-  final AmbientClock _pulseClock = AmbientClock()..wanted = true;
+  /// Every other beat is enough for a 2% change of size.
+  final AmbientClock _pulseClock =
+      AmbientClock(step: AmbientClock.period * 2)..wanted = true;
 
   void _onChanged() {
     _debounce?.cancel();

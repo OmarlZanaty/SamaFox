@@ -11,22 +11,48 @@ import 'package:flutter/widgets.dart';
 ///
 /// A [Timer] and not a Ticker on purpose: a Ticker schedules a frame on every
 /// vsync whether or not anything changed.
+///
+/// All clocks tick off ONE timer. With a timer each, started at unrelated
+/// moments, every clock asked for its own frames, and a few of them together
+/// (names, CP heart, speaking rings) ran the screen at the display's rate again.
 class AmbientClock extends ChangeNotifier with WidgetsBindingObserver {
-  AmbientClock({this.step = const Duration(milliseconds: 33)}) {
+  AmbientClock({this.step = period}) {
     WidgetsBinding.instance.addObserver(this);
   }
 
+  /// Rounded to whole beats of [period].
   final Duration step;
+
+  static const Duration period = Duration(milliseconds: 33);
+
+  static final Set<AmbientClock> _running = {};
+  static Timer? _timer;
+  static int _beats = 0;
+
+  static void _beat(Timer _) {
+    _beats++;
+    for (final clock in _running.toList(growable: false)) {
+      // A listener may have stopped a later clock during this same beat.
+      if (_running.contains(clock)) clock._onBeat();
+    }
+  }
+
+  void _onBeat() {
+    final every =
+        (step.inMicroseconds / period.inMicroseconds).round().clamp(1, 1000);
+    if (_beats % every != 0) return;
+    elapsed += period * every;
+    notifyListeners();
+  }
 
   /// Time the clock has actually run; it stands still while paused.
   Duration elapsed = Duration.zero;
 
-  Timer? _timer;
   bool _wanted = false;
   bool _onScreen = true;
   bool _foreground = true;
 
-  bool get running => _timer != null;
+  bool get running => _running.contains(this);
 
   /// There is something to animate.
   set wanted(bool value) {
@@ -51,21 +77,24 @@ class AmbientClock extends ChangeNotifier with WidgetsBindingObserver {
 
   void _sync() {
     final run = _wanted && _onScreen && _foreground;
-    if (run && _timer == null) {
-      _timer = Timer.periodic(step, (_) {
-        elapsed += step;
-        notifyListeners();
-      });
-    } else if (!run) {
-      _timer?.cancel();
-      _timer = null;
+    if (run) {
+      _running.add(this);
+      _timer ??= Timer.periodic(period, _beat);
+    } else {
+      _stop();
     }
+  }
+
+  void _stop() {
+    _running.remove(this);
+    if (_running.isNotEmpty) return;
+    _timer?.cancel();
+    _timer = null;
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
-    _timer = null;
+    _stop();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
