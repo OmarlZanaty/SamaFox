@@ -171,6 +171,35 @@ void main() {
           endsWith('gone.mp4'));
       expect(dir.listSync(), hasLength(2));
     });
+
+    test('finds the sound behind a 64-bit mdat (moov at the end)', () async {
+      // Not "faststart": the media data first, with a 64-bit size header.
+      final payload = List.generate(40, (i) => i);
+      final size64 = ByteData(8)..setUint64(0, 16 + payload.length);
+      final mdat = [0, 0, 0, 1, ...'mdat'.codeUnits,
+          ...size64.buffer.asUint8List(), ...payload];
+      final bytes = Uint8List.fromList([
+        ..._box('ftyp', 'isom0000'.codeUnits),
+        ...mdat,
+        ..._box('moov', [..._track('vide'), ..._track('soun')]),
+      ]);
+      final source = File('${dir.path}/late.mp4')..writeAsBytesSync(bytes);
+      final out = (await silentCopy(source)).readAsBytesSync();
+      expect(out.length, bytes.length);
+      expect(String.fromCharCodes(out).contains('free'), isTrue);
+      expect('trak'.allMatches(String.fromCharCodes(out)).length, 1);
+    });
+
+    test('a cut-off file (moov incomplete) is played as it is', () async {
+      final whole = [
+        ..._box('ftyp', 'isom0000'.codeUnits),
+        ..._box('moov', [..._track('vide'), ..._track('soun')]),
+      ];
+      final source = File('${dir.path}/cut.mp4')
+        ..writeAsBytesSync(whole.sublist(0, whole.length - 10));
+      expect((await silentCopy(source)).path, source.path);
+      expect(dir.listSync(), hasLength(1));
+    });
   });
 
   group('decoration players', () {
