@@ -512,6 +512,9 @@ class _RoomScreenState extends ConsumerState<RoomScreen> with WidgetsBindingObse
     if (_lastPlayedSeatEffectUrl == normalizedUrl &&
         _lastPlayedSeatEffectAt != null &&
         now.difference(_lastPlayedSeatEffectAt!) <= _seatEffectDedupWindow) {
+      // Skipped, but the entrances queued behind it must not wait for the next
+      // one to arrive.
+      if (!_isPlayingEffect) scheduleMicrotask(_tryPlayNextEffect);
       return;
     }
 
