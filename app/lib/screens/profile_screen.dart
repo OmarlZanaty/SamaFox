@@ -1571,10 +1571,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> with WidgetsBindi
 
   /// Build profile avatar with edit button overlay
   Widget _buildProfileAvatar(User user, BuildContext context, {required bool isOwnProfile}) {
-    final frame = activeFrame != null
-        ? AvatarFrame.fromUrl(activeFrame!.fileUrl)
-        : (user.avatarFrameUrl != null && user.avatarFrameUrl!.isNotEmpty)
-        ? AvatarFrame.fromUrl(user.avatarFrameUrl!)
+    final frameUrl = AvatarFrame.profileFrameUrl(
+      isOwnProfile: isOwnProfile,
+      myActiveFrameUrl: activeFrame?.fileUrl,
+      ownerFrameUrl: user.avatarFrameUrl,
+    );
+    final frame = frameUrl != null
+        ? AvatarFrame.fromUrl(frameUrl)
         : AvatarFrame.fromType(
       (user.vipLevel ?? 0) > 0
           ? AvatarFrameType.vip

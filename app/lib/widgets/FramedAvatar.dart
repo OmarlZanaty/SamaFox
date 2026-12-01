@@ -31,6 +31,18 @@ class AvatarFrame {
     this.layout = ProductLayout.empty,
   });
 
+  /// The frame URL ringing the photo of a profile page, or null for none.
+  /// [myActiveFrameUrl] comes from MY inventory, so it applies to my own page
+  /// only; anyone else's page shows the frame their account carries.
+  static String? profileFrameUrl({
+    required bool isOwnProfile,
+    String? myActiveFrameUrl,
+    String? ownerFrameUrl,
+  }) {
+    final url = (isOwnProfile ? myActiveFrameUrl : null) ?? ownerFrameUrl;
+    return url == null || url.isEmpty ? null : url;
+  }
+
   factory AvatarFrame.fromUrl(String url, {ProductLayout layout = ProductLayout.empty}) {
     return AvatarFrame(
       type: AvatarFrameType.none,
