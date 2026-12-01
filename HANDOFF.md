@@ -1,3 +1,25 @@
+# HANDOFF — client complaints 28/11–1/12 (2026-12-01, branch fix/client-20261119)
+
+Base 3be2e63 (1.0.81+2089). Committed here, NOT pushed, NOT built, NOT deployed. pubspec version not bumped.
+
+## Done
+- 8c17429 + 512b167 voice note while on a mic: capture really released (LiveKit sender detached), mesh gives up call mode when muted/listening, detection moved to `lib/services/mic_share.dart`. Needs real phones.
+- 970146a CP heart + room name move continuously (cached bitmaps, ~30 fps `widgets/ambient_clock.dart`).
+- 3832639 other user's profile shows their frame.
+- d1ec9da repaint boundaries, speaking ring/home pulse at ~30 fps, covered decor videos pause. Not measured.
+- d708bb5 effects: "remove animations" phones, decoder leak, timeouts, still-picture fallback, `fx` logging.
+- 48558ba tests for lucky counter, admin own agency, graded frames (no behaviour change; lucky economics untouched).
+
+## Remaining
+- Different-model review of 3be2e63..HEAD (writer was Sonnet).
+- CI build (first compile check of the Kotlin change in MainActivity.kt), bump version, device tests: voice note (muted / unmuted / listener, then room hears you again); Samsung with "Remove animations" ON + 10 video gifts in a row; CPU in an empty room before/after.
+- Heat/heaviness: looping decor videos still decode; measure, then shrink existing decor files server-side.
+- Store listing (not touched): needs title/descriptions AR+EN, 512x512 icon with square corners (logo.png has black rounded corners), 1024x500 feature graphic (none in repo), new screenshots. `app/web` still says samafox with the default Flutter icon; `docs/aso-plan.md` has the old name.
+- Pre-existing failing tests (layout/golden, unrelated): fruit_wheel x3, greedy_cat_layout x1, seats_grid_layout x3.
+- Local flutter: the shared pub cache is corrupt (app_links_web-1.0.4); use a private PUB_CACHE.
+
+---
+
 # HANDOFF — agency wallet + branch approval (2026-10-29)
 
 Branch `feat/agency-wallet-20261029`, base 3d7c650 (= what prod runs). Backend only in this worktree.
