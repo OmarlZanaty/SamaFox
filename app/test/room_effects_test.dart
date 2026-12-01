@@ -9,7 +9,44 @@ import 'package:samafox/gifts/services/gift_socket_service.dart';
 import 'package:samafox/widgets/room/room_gift_animation_overlay.dart';
 import 'package:samafox/widgets/room/room_sound_settings.dart';
 import 'package:samafox/widgets/room/room_video_gift_player.dart';
+import 'package:samafox/gifts/widgets/svg_css_gift_player.dart';
+import 'package:samafox/widgets/app_network_image.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
+import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
+
+/// A phone whose WebView starts but fails to load anything.
+class _BrokenWebView extends WebViewPlatform {
+  @override
+  PlatformWebViewController createPlatformWebViewController(
+          PlatformWebViewControllerCreationParams params) =>
+      _BrokenWebViewController(params);
+
+  @override
+  PlatformWebViewWidget createPlatformWebViewWidget(
+          PlatformWebViewWidgetCreationParams params) =>
+      _BlankWebViewWidget(params);
+}
+
+class _BrokenWebViewController extends PlatformWebViewController {
+  _BrokenWebViewController(super.params) : super.implementation();
+
+  @override
+  Future<void> setJavaScriptMode(JavaScriptMode javaScriptMode) async {}
+
+  @override
+  Future<void> setBackgroundColor(Color color) async {}
+
+  @override
+  Future<void> loadHtmlString(String html, {String? baseUrl}) =>
+      Future<void>.error(PlatformException(code: 'WebViewError'));
+}
+
+class _BlankWebViewWidget extends PlatformWebViewWidget {
+  _BlankWebViewWidget(super.params) : super.implementation();
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
 
 /// A phone's video stack: counts the decoders opened and closed.
 class _Phone extends VideoPlayerPlatform {
@@ -66,6 +103,34 @@ class _Socket implements GiftSocketService {
 }
 
 void main() {
+  testWidgets('an animated gift whose WebView fails shows its picture',
+      (tester) async {
+    WebViewPlatform.instance = _BrokenWebView();
+    var done = false;
+    await tester.pumpWidget(MaterialApp(
+      home: SvgCssGiftPlayer(
+        gift: const Gift(
+          id: 'g3',
+          name: 'Heart',
+          iconUrl: '',
+          format: GiftFormat.svgCss,
+          animationHtml: '<svg></svg>',
+          coinCost: 10,
+          tier: GiftTier.medium,
+          animationMs: 1000,
+        ),
+        onComplete: () => done = true,
+      ),
+    ));
+    await tester.pump();
+    expect(find.byType(AppNetworkImage), findsOneWidget);
+    expect(done, isFalse);
+    await tester.pump(const Duration(milliseconds: 1600));
+    expect(done, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 40));
+  });
+
   testWidgets('a clip replaced while still downloading opens no decoder',
       (tester) async {
     final phone = _Phone(broken: false);

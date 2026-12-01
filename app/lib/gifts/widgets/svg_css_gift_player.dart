@@ -50,13 +50,19 @@ class _SvgCssGiftPlayerState extends State<SvgCssGiftPlayer> {
       });
     } else {
       try {
-        _controller = WebViewController()
-          ..setJavaScriptMode(JavaScriptMode.disabled)
-          ..setBackgroundColor(const Color(0x00000000))
-          ..loadHtmlString(html, baseUrl: 'about:blank');
+        final controller = WebViewController();
+        _controller = controller;
+        // These fail asynchronously on a phone whose WebView is broken: the
+        // try below only sees a synchronous failure.
+        unawaited(Future.wait([
+          controller.setJavaScriptMode(JavaScriptMode.disabled),
+          controller.setBackgroundColor(const Color(0x00000000)),
+          controller.loadHtmlString(html, baseUrl: 'about:blank'),
+        ]).then((_) {}, onError: (Object e) => _webViewFailed(controller, e)));
       } catch (e) {
-        // No usable WebView on this phone: the icon below stands in.
-        CrashReporter.event('fx', 'svg gift webview failed: gift=${widget.gift.id} $e', level: 'warn');
+        // Still in initState: no setState, the first build shows the icon.
+        _controller = null;
+        _reportWebViewFailure(e);
       }
       _loadFallback = Timer(const Duration(milliseconds: 500), () {
         // visible content should be present by now; if not we still proceed.
@@ -68,6 +74,16 @@ class _SvgCssGiftPlayerState extends State<SvgCssGiftPlayer> {
       _markComplete,
     );
   }
+
+  /// No usable WebView on this phone: the gift's icon stands in.
+  void _webViewFailed(WebViewController controller, Object e) {
+    _reportWebViewFailure(e);
+    if (!mounted || !identical(_controller, controller)) return;
+    setState(() => _controller = null);
+  }
+
+  void _reportWebViewFailure(Object e) => CrashReporter.event(
+      'fx', 'svg gift webview failed: gift=${widget.gift.id} $e', level: 'warn');
 
   void _markComplete() {
     if (_completed) return;
