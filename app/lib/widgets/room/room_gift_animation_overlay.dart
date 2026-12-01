@@ -53,6 +53,13 @@ class _GiftAnimationOverlayState extends State<GiftAnimationOverlay>
   final List<_VipBurst> _vipBursts = [];
   /// Fullscreen video gifts. At most one at a time (see [_spawnVideoShow]).
   final List<_VideoShow> _videoShows = [];
+
+  /// Video gifts waiting for the screen. Only the events are held: nothing is
+  /// downloaded or decoded until its turn, so one decoder stays the limit.
+  final List<_VideoShow> _videoQueue = [];
+
+  static int get _maxQueuedVideos =>
+      DeviceTier.ultraLite ? 3 : DeviceTier.lite ? 6 : 12;
   int _flightSeq = 0;
 
   /// One reusable audio player for VIP fanfare. Keeps a single decoder alive.
@@ -176,25 +183,49 @@ class _GiftAnimationOverlayState extends State<GiftAnimationOverlay>
     }
   }
 
-  /// Mounts a video gift as a fullscreen show. Only one plays at a time: a
-  /// second clip arriving while one runs replaces it, so two soundtracks never
-  /// overlap.
+  /// Video gifts play fullscreen, one at a time so two soundtracks never
+  /// overlap, and a later one never cuts off the one on screen: it waits.
+  /// Beyond [_maxQueuedVideos] the longest-waiting one is dropped (it was
+  /// still named by the announcement bar).
   void _spawnVideoShow(GiftSendEvent event) {
-    final show = _VideoShow(
-      id: ++_flightSeq,
-      event: event,
-      quantity: event.quantity.clamp(1, 30),
-    );
-    setState(() {
-      _videoShows.clear();
-      _videoShows.add(show);
-    });
+    final show = _VideoShow(id: ++_flightSeq, event: event);
+    if (_videoShows.isEmpty) {
+      setState(() => _videoShows.add(show));
+      return;
+    }
+    final playing = _videoShows.first;
+    // Lucky gifts keep their old behaviour among themselves: the newest lucky
+    // hit takes over a lucky clip. It never interrupts any other gift.
+    if (event.gift.isLucky && playing.event.gift.isLucky && _videoQueue.isEmpty) {
+      setState(() => _videoShows[0] = show);
+      return;
+    }
+    // One send to several mics arrives as one event per mic: name them all on
+    // the clip already starting instead of replaying it for each.
+    if (playing.isSameBatch(event)) {
+      setState(() => playing.add(event));
+      return;
+    }
+    // A combo (or batch) of a gift already last in line adds to its count.
+    if (_videoQueue.isNotEmpty && _videoQueue.last.isSameGift(event)) {
+      _videoQueue.last.add(event);
+      return;
+    }
+    _videoQueue.add(show);
+    if (_videoQueue.length > _maxQueuedVideos) {
+      _videoQueue.removeAt(0);
+      CrashReporter.breadcrumb('fx gift video dropped: queue full');
+    }
   }
 
   void _endVideoShow(_VideoShow show) {
     if (!mounted) return;
     if (!_videoShows.contains(show)) return;
-    setState(() => _videoShows.remove(show));
+    if (!EffectsPrefs.instance.giftEffects.value) _videoQueue.clear();
+    setState(() {
+      _videoShows.remove(show);
+      if (_videoQueue.isNotEmpty) _videoShows.add(_videoQueue.removeAt(0));
+    });
   }
 
   void _spawnFlight(GiftSendEvent event, int index, int total, {int? displayQuantity}) {
@@ -284,6 +315,7 @@ class _GiftAnimationOverlayState extends State<GiftAnimationOverlay>
     for (final f in gone) {
       f.controller.stop();
     }
+    _videoQueue.clear();
     setState(() {
       _flights.clear();
       _vipBursts.clear();
@@ -411,10 +443,37 @@ abstract final class _GiftPhase {
 }
 
 class _VideoShow {
-  _VideoShow({required this.id, required this.event, required this.quantity});
+  _VideoShow({required this.id, required this.event}) {
+    add(event);
+  }
+
   final int id;
   final GiftSendEvent event;
-  final int quantity;
+
+  /// Units per recipient, so one send to several mics is not multiplied.
+  final Map<int, int> _units = {};
+  final Map<int, String> _names = {};
+
+  void add(GiftSendEvent e) {
+    _units[e.recipientId] = (_units[e.recipientId] ?? 0) + e.quantity;
+    _names[e.recipientId] = e.recipient?.name ?? '';
+  }
+
+  bool isSameGift(GiftSendEvent e) =>
+      e.senderId == event.senderId && e.gift.id == event.gift.id;
+
+  /// Another mic of the send that opened this show (server stamps them within
+  /// moments of each other).
+  bool isSameBatch(GiftSendEvent e) =>
+      isSameGift(e) &&
+      !_units.containsKey(e.recipientId) &&
+      e.ts.difference(event.ts).abs() < const Duration(seconds: 2);
+
+  int get quantity =>
+      _units.values.fold(0, math.max).clamp(1, 30).toInt();
+
+  String get recipientNames =>
+      _names.values.where((n) => n.isNotEmpty).join(tr('، ', ', '));
 }
 
 /// A video gift filling the screen: the clip exactly as uploaded (letterboxed,
@@ -429,7 +488,7 @@ class _FullscreenVideoGift extends StatelessWidget {
   Widget build(BuildContext context) {
     final gift = show.event.gift;
     final senderName = show.event.sender?.name ?? '';
-    final recipientName = show.event.recipient?.name ?? '';
+    final recipientName = show.recipientNames;
 
     return Stack(
       fit: StackFit.expand,

@@ -1,92 +1,117 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import '../../services/dio_client.dart';
 import '../../l10n/tr.dart';
 import '../app_network_image.dart';
 import 'room_win_announcement.dart';
 
+/// Client 21/11: the game-win bar is a visitor, not furniture. It comes in from
+/// the left, stands still for two seconds, leaves to the right and then draws
+/// nothing until the next win; wins that arrive meanwhile wait their turn.
+/// It keeps its height while idle so the room never jumps around it.
 class RoomGameWinStrip extends StatefulWidget {
-  const RoomGameWinStrip({super.key, required this.roomId});
+  const RoomGameWinStrip({super.key, required this.roomId, this.wins});
   final int roomId;
+
+  /// Defaults to the app-wide game win stream.
+  final Stream<GameWinAnnouncement>? wins;
+
   static const double height = 40; // client 7/11: a richer, readable strip
+  static const Duration slide = Duration(milliseconds: 500);
+  static const Duration hold = Duration(seconds: 2);
+
+  /// Wins waiting behind the visible one; the oldest is dropped beyond this.
+  static const int maxQueued = 5;
+
   @override
   State<RoomGameWinStrip> createState() => _RoomGameWinStripState();
 }
 
 class _RoomGameWinStripState extends State<RoomGameWinStrip>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   final _queue = <GameWinAnnouncement>[];
   final _seen = <String>{};
   GameWinAnnouncement? _current;
-  Timer? _rotate;
+  Timer? _hold;
   StreamSubscription<GameWinAnnouncement>? _sub;
+
   /// One sweep per new win, idle otherwise: a repeating shine repainted the
   /// room at 60 fps for as long as the user sat in it.
   late final AnimationController _shine;
+
+  /// Horizontal position in strip widths: -1 off the left edge, 0 in place,
+  /// 1 off the right edge. Physical directions, also in Arabic.
+  late final AnimationController _slide;
+
   @override
   void initState() {
     super.initState();
     _shine =
         AnimationController(vsync: this, duration: const Duration(seconds: 3));
-    // Client 10/11 16:07: the slot between the room header and the mics sat
-    // empty — it only showed wins made in THIS room. Like the lucky-win bar
-    // it now carries every game win in the app (server: game_win_broadcast),
-    // sliding in and out. `_seen` drops the room copy of the same win.
-    _sub = RoomGameWins.stream.listen(_push);
-    _loadRecent();
+    _slide = AnimationController(
+        vsync: this,
+        lowerBound: -1,
+        upperBound: 1,
+        value: -1,
+        // The movement is the point: keep it on "remove animations" phones.
+        animationBehavior: AnimationBehavior.preserve);
+    // Client 10/11 16:07: every game win in the app, not just this room's
+    // (server: game_win_broadcast). `_seen` drops the room copy of a win.
+    _sub = (widget.wins ?? RoomGameWins.stream).listen(_push);
   }
 
   @override
   void didUpdateWidget(covariant RoomGameWinStrip oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.roomId != widget.roomId) {
-      _rotate?.cancel();
+      _hold?.cancel();
+      _slide.value = -1; // also stops a slide in flight
       _queue.clear();
       _seen.clear();
       _current = null;
-      _loadRecent();
     }
-  }
-
-  Future<void> _loadRecent() async {
-    final room = widget.roomId;
-    try {
-      final res = await DioClient.dio.get('/games/wins/recent',
-          queryParameters: {'limit': 3});
-      if (!mounted || widget.roomId != room) return;
-      final list =
-          (res.data is Map ? res.data['data'] : null) as List? ?? const [];
-      for (final d in list.reversed) {
-        if (d is Map) _push(GameWinAnnouncement.fromMap(d));
-      }
-    } catch (_) {}
   }
 
   void _push(GameWinAnnouncement w) {
     if (!mounted || w.coins <= 0 || !_seen.add(w.key)) return;
     if (_seen.length > 100) _seen.remove(_seen.first);
     _queue.add(w);
-    if (_queue.length > 5) _queue.removeAt(0);
-    // Show at once when nothing is on screen or the current win has had its
-    // 5 seconds; otherwise the running timer brings the next one.
-    if (_current == null || !(_rotate?.isActive ?? false)) _next();
+    if (_queue.length > RoomGameWinStrip.maxQueued) _queue.removeAt(0);
+    if (_current == null) _next();
   }
 
-  /// Client 21/11: the bar stays put. The last win remains on screen until a
-  /// newer one replaces it (it never empties and slides away on a timer).
+  /// Enter, hold, exit. A stopped or disposed controller never completes the
+  /// ticker future, so an abandoned pass cannot resume.
   void _next() {
     if (!mounted || _queue.isEmpty) return;
-    _rotate?.cancel();
     setState(() => _current = _queue.removeAt(0));
+    _slide.value = -1;
     _shine.forward(from: 0);
-    _rotate = Timer(const Duration(seconds: 5), _next);
+    _slide
+        .animateTo(0,
+            duration: RoomGameWinStrip.slide, curve: Curves.easeOutCubic)
+        .then((_) {
+      if (mounted) _hold = Timer(RoomGameWinStrip.hold, _leave);
+    });
+  }
+
+  void _leave() {
+    if (!mounted) return;
+    _slide
+        .animateTo(1,
+            duration: RoomGameWinStrip.slide, curve: Curves.easeInCubic)
+        .then((_) {
+      if (!mounted) return;
+      setState(() => _current = null);
+      _next();
+    });
   }
 
   @override
   void dispose() {
-    _rotate?.cancel();
+    _hold?.cancel();
     _sub?.cancel();
+    _slide.dispose();
     _shine.dispose();
     super.dispose();
   }
@@ -94,16 +119,17 @@ class _RoomGameWinStripState extends State<RoomGameWinStrip>
   @override
   Widget build(BuildContext context) {
     final w = _current;
-    return RepaintBoundary(
-        child: SizedBox(
-        height: w == null ? 0 : RoomGameWinStrip.height,
-        child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 350),
-            // Fade only: no sliding in and out (client 21/11).
-            transitionBuilder: (child, anim) => FadeTransition(opacity: anim, child: child),
-            child: w == null
-                ? const SizedBox.shrink()
-                : GestureDetector(
+    return SizedBox(
+        height: RoomGameWinStrip.height,
+        width: double.infinity,
+        child: w == null
+            ? null
+            : AnimatedBuilder(
+                animation: _slide,
+                builder: (context, child) => FractionalTranslation(
+                    translation: Offset(_slide.value, 0), child: child),
+                child: RepaintBoundary(
+                    child: GestureDetector(
                     key: ValueKey(w.key),
                     onTap: () => showGameWinnerCard(context, w),
                     child: Container(
