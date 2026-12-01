@@ -77,18 +77,25 @@ class LiveKitVoiceEngine implements VoiceEngine {
         muted: _isMicMuted,
       );
 
-  Future<void> _syncVoiceMode() async {
-    if (_currentRoomId == null) {
-      await AudioRoute.instance.setVoiceLive(false);
-      return;
-    }
-    // Native first: it has to read the mode before the players rewrite it, and
-    // when taking it back the players write last.
-    final released = _callModeReleased;
-    if (!kIsWeb && Platform.isAndroid) {
-      await MicShare.instance.setCallModeReleased(released);
-    }
-    await AudioRoute.instance.setVoiceLive(!released);
+  /// One at a time, each reading the state when it runs: lifecycle changes,
+  /// mute and the other app's start/stop arrive in bursts, and overlapping
+  /// runs could finish out of order and leave the call mode the wrong way.
+  Future<void> _voiceModeWork = Future<void>.value();
+
+  Future<void> _syncVoiceMode() {
+    return _voiceModeWork = _voiceModeWork.then((_) async {
+      if (_currentRoomId == null) {
+        await AudioRoute.instance.setVoiceLive(false);
+        return;
+      }
+      // Native first: it has to read the mode before the players rewrite it,
+      // and when taking it back the players write last.
+      final released = _callModeReleased;
+      if (!kIsWeb && Platform.isAndroid) {
+        await MicShare.instance.setCallModeReleased(released);
+      }
+      await AudioRoute.instance.setVoiceLive(!released);
+    }).catchError((Object e) => _log('voice mode sync failed: $e'));
   }
 
   // ── sharing the microphone with other apps ───────────────────────────────
@@ -902,8 +909,11 @@ class LiveKitVoiceEngine implements VoiceEngine {
     // SPEC52 #2 — apply on the LIVE track: restartTrack swaps the capture on
     // the same sender, so the seat, the publication and the mute state stay
     // as they are (no unpublish/republish, no gap for listeners).
-    if (_initialized && !_listenOnly && _isMicMuted) _captureOptionsDirty = true;
-    if (_initialized && !_listenOnly && !_isMicMuted) {
+    // Muted, or handed to another app that is recording: no capture to restart
+    // (restarting it would take the mic straight back); the next unmute does.
+    final noCapture = _isMicMuted || _micYielded;
+    if (_initialized && !_listenOnly && noCapture) _captureOptionsDirty = true;
+    if (_initialized && !_listenOnly && !noCapture) {
       final track = _micPublication?.track;
       if (track != null) {
         try {

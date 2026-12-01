@@ -324,12 +324,19 @@ class WebRTCAudioService implements VoiceEngine {
         muted: _isMicMuted,
       );
 
-  Future<void> _syncVoiceMode() async {
-    if (kIsWeb || !Platform.isAndroid || !_initialized) return;
-    final released = _callModeReleased;
-    // Native first: it has to read the mode before the players rewrite it.
-    await MicShare.instance.setCallModeReleased(released);
-    await AudioRoute.instance.setVoiceLive(!released);
+  /// One at a time, each reading the state when it runs: lifecycle changes,
+  /// mute and the other app's start/stop arrive in bursts, and overlapping
+  /// runs could finish out of order and leave the call mode the wrong way.
+  Future<void> _voiceModeWork = Future<void>.value();
+
+  Future<void> _syncVoiceMode() {
+    return _voiceModeWork = _voiceModeWork.then((_) async {
+      if (kIsWeb || !Platform.isAndroid || !_initialized) return;
+      final released = _callModeReleased;
+      // Native first: it has to read the mode before the players rewrite it.
+      await MicShare.instance.setCallModeReleased(released);
+      await AudioRoute.instance.setVoiceLive(!released);
+    }).catchError((Object e) => _log('voice mode sync failed: $e'));
   }
 
   void _watchMicShare() {
@@ -1304,6 +1311,12 @@ class WebRTCAudioService implements VoiceEngine {
       // stop local mic track
       _initialized = false; // before stopping, so the watchdog stays quiet
       _stopMicWatchdog();
+      // Stop sharing the mic too. Left watching, a yield active when the user
+      // left stayed set (the "recording ended" report is ignored once
+      // uninitialised) and every unmute in the next room was refused; and
+      // after a LiveKit room took the channel, the next mesh room never
+      // re-armed it.
+      _unwatchMicShare();
       _statsTimer?.cancel();
       _statsTimer = null;
       final local = _localStream;
