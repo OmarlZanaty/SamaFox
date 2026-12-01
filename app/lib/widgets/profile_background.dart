@@ -35,6 +35,20 @@ class _ProfileBackgroundState extends State<ProfileBackground> {
   bool _ready = false;
   int _videoGeneration = 0;
 
+  /// False while another page covers this one: the clip stops decoding.
+  bool _onScreen = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final onScreen = TickerMode.of(context);
+    if (onScreen == _onScreen) return;
+    _onScreen = onScreen;
+    final controller = _controller;
+    if (controller == null || !_ready) return;
+    onScreen ? controller.play() : controller.pause();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -77,7 +91,7 @@ class _ProfileBackgroundState extends State<ProfileBackground> {
       await c.setLooping(true);
       if (!mounted || generation != _videoGeneration) return;
       setState(() => _ready = true);
-      await c.play();
+      if (_onScreen) await c.play();
     } catch (_) {
       // A broken clip just leaves the default gradient showing.
       if (mounted && generation == _videoGeneration) {

@@ -143,27 +143,29 @@ class FramedAvatar extends StatelessWidget {
               top: hole.top,
               right: hole.right,
               bottom: hole.bottom,
-              child: ClipOval(child: _wrappedAvatar(context)),
+              child: ClipOval(child: RepaintBoundary(child: _wrappedAvatar(context))),
             )
           else
             SizedBox(
               width: f != null ? size * f.innerScale : avatarSize,
               height: f != null ? size * f.innerScale : avatarSize,
-              child: ClipOval(child: _wrappedAvatar(context)),
+              child: ClipOval(child: RepaintBoundary(child: _wrappedAvatar(context))),
             ),
           // The frame occupies the seat box itself. An unmeasured frame has its
           // artwork auto-fitted instead, so a file with a wide transparent
           // margin still puts its RING on the seat rather than somewhere inside
           // it — until that measurement lands (and for assets and SVGs, which
           // are not measured) the old 20% bleed is kept, so nothing regresses.
+          // An animated frame redraws itself many times a second: behind its
+          // own boundary it no longer drags the whole seat grid with it.
           Positioned.fill(
             child: IgnorePointer(
               child: hole != null
-                  ? _frameChild(context)
+                  ? RepaintBoundary(child: _frameChild(context))
                   : _AutoFitFrame(
                       url: _measurableFrameUrl(),
                       size: size,
-                      child: _frameChild(context),
+                      child: RepaintBoundary(child: _frameChild(context)),
                     ),
             ),
           ),

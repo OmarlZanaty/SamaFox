@@ -68,18 +68,21 @@ class _UserBadgeImageState extends State<UserBadgeImage> {
   Widget build(BuildContext context) {
     final h = BadgeSize.value;
     final w = _round ? h : h * 2;
-    return SizedBox(
-      width: w,
-      height: h,
-      child: AppNetworkImage(
-        widget.url,
+    // Many badges are animated; each repaints only itself.
+    return RepaintBoundary(
+      child: SizedBox(
         width: w,
         height: h,
-        fit: BoxFit.contain,
-        cacheHeight: (h * 3).round(),
-        filterQuality: FilterQuality.medium,
-        still: DeviceTier.ultraLite,
-        errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+        child: AppNetworkImage(
+          widget.url,
+          width: w,
+          height: h,
+          fit: BoxFit.contain,
+          cacheHeight: (h * 3).round(),
+          filterQuality: FilterQuality.medium,
+          still: DeviceTier.ultraLite,
+          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+        ),
       ),
     );
   }

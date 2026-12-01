@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../user_name_text.dart';
 import '../../services/socket_service.dart';
 import '../FramedAvatar.dart';
+import '../ambient_clock.dart';
 import 'emoji/seat_emoji.dart';
 
 class SeatCard extends StatelessWidget {
@@ -239,9 +240,9 @@ class SeatCard extends StatelessWidget {
 }
 
 /// Two concentric rings that expand and fade out of the avatar, restarting for
-/// as long as the user holds the mic. Deliberately cheap: one repeating
-/// controller driving two CustomPaint circles, no images and no layout work, so
-/// twenty of them on screen cost nothing measurable.
+/// as long as the user holds the mic. Two circles behind their own boundary,
+/// repainted at [AmbientClock]'s rate: a repeating controller without one
+/// re-rendered the whole room at the display's rate while anyone spoke.
 class _SpeakingRing extends StatefulWidget {
   const _SpeakingRing({required this.size});
 
@@ -251,42 +252,43 @@ class _SpeakingRing extends StatefulWidget {
   State<_SpeakingRing> createState() => _SpeakingRingState();
 }
 
-class _SpeakingRingState extends State<_SpeakingRing>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1400),
-  )..repeat();
+class _SpeakingRingState extends State<_SpeakingRing> {
+  final AmbientClock _clock = AmbientClock()..wanted = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _clock.onScreen = TickerMode.of(context);
+  }
 
   @override
   void dispose() {
-    _c.dispose();
+    _clock.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: widget.size,
-      height: widget.size,
-      child: AnimatedBuilder(
-        animation: _c,
-        builder: (_, __) => CustomPaint(painter: _SpeakingRingPainter(_c.value)),
+    return RepaintBoundary(
+      child: SizedBox(
+        width: widget.size,
+        height: widget.size,
+        child: CustomPaint(painter: _SpeakingRingPainter(_clock)),
       ),
     );
   }
 }
 
 class _SpeakingRingPainter extends CustomPainter {
-  _SpeakingRingPainter(this.t);
+  _SpeakingRingPainter(this.clock) : super(repaint: clock);
 
-  /// 0..1, repeating.
-  final double t;
+  final AmbientClock clock;
 
   static const Color _color = Color(0xFF22C55E);
 
   @override
   void paint(Canvas canvas, Size size) {
+    final t = clock.elapsed.inMilliseconds % 1400 / 1400;
     final center = size.center(Offset.zero);
     final base = size.shortestSide / 2;
 
@@ -308,5 +310,5 @@ class _SpeakingRingPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _SpeakingRingPainter old) => old.t != t;
+  bool shouldRepaint(covariant _SpeakingRingPainter old) => old.clock != clock;
 }

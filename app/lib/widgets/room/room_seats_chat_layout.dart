@@ -55,7 +55,7 @@ class RoomSeatsChatLayout extends StatelessWidget {
                 left: 0,
                 right: 0,
                 height: math.min(available, gridHeight + waveDepth),
-                child: seats,
+                child: RepaintBoundary(child: seats),
               ),
               Positioned(
                 key: chatBoxKey,
@@ -63,7 +63,7 @@ class RoomSeatsChatLayout extends StatelessWidget {
                 bottom: 0,
                 left: constraints.maxWidth * .05,
                 right: constraints.maxWidth * .05,
-                child: ClipRect(child: chat),
+                child: RepaintBoundary(child: ClipRect(child: chat)),
               ),
             ],
           );

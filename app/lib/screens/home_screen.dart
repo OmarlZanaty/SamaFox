@@ -16,6 +16,7 @@ import 'room_screen.dart';
 import 'profile_screen.dart';
 import 'supporters_board_screen.dart';
 import '../widgets/marquee_text.dart';
+import '../widgets/ambient_clock.dart';
 import 'create_room_dialog.dart';
 import '../widgets/user_trail.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
@@ -32,7 +33,7 @@ class HomeScreen extends ConsumerStatefulWidget {
 }
 
 class _HomeScreenState extends ConsumerState<HomeScreen>
-    with SingleTickerProviderStateMixin, RouteAware {
+    with RouteAware {
   final _controller = TextEditingController();
   Timer? _debounce;
   List<SearchResult> _results = [];
@@ -58,7 +59,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   static const _gold = Color(0xFFFFD36E);
   static const _live = Color(0xFFFF2D55);
 
-  late final AnimationController _pulseCtrl;
+  /// Drives the gentle pulse of the app name. It never ends, so it runs on the
+  /// low-rate clock: at the display's rate it also re-blurred the bottom bar.
+  final AmbientClock _pulseClock = AmbientClock()..wanted = true;
 
   void _onChanged() {
     _debounce?.cancel();
@@ -186,8 +189,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   @override
   void initState() {
     super.initState();
-    _pulseCtrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 1200))
-      ..repeat(reverse: true);
     _controller.addListener(_onChanged);
     // The number on each room card is the people in it NOW, and the order
     // follows it — so it has to be refreshed while the list is on screen,
@@ -220,6 +221,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _pulseClock.onScreen = TickerMode.of(context);
     final route = ModalRoute.of(context);
     if (route != _route) {
       if (_route != null) appRouteObserver.unsubscribe(this);
@@ -245,7 +247,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     _debounce?.cancel();
     _controller.removeListener(_onChanged);
     _controller.dispose();
-    _pulseCtrl.dispose();
+    _pulseClock.dispose();
     super.dispose();
   }
 
@@ -321,7 +323,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                         child: _TopHeader(
                           appName: strings.appName,
                           welcomeLine: '${strings.welcomeBack}, ${authState.user?.name ?? strings.guest}',
-                          pulse: _pulseCtrl,
+                          pulse: _pulseClock,
                           onTapNotifications: () => Navigator.pushNamed(context, '/notifications'),
                           // 🏆 = أكثر الداعمين في البرنامج (top 30). This used
                           // to open a placeholder board of "User 1..20".
@@ -678,7 +680,7 @@ class _TopHeader extends StatelessWidget {
 
   final String appName;
   final String welcomeLine;
-  final AnimationController pulse;
+  final AmbientClock pulse;
   final VoidCallback onTapNotifications;
   final VoidCallback onTapLeaderboard;
 
@@ -702,15 +704,19 @@ class _TopHeader extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              AnimatedBuilder(
-                animation: pulse,
-                builder: (context, _) {
-                  final t = pulse.value;
-                  final scale = 0.98 + (t * 0.02);
-
-                  return Transform.scale(
-                    scale: scale,
-                    alignment: Alignment.centerLeft,
+              RepaintBoundary(
+                child: AnimatedBuilder(
+                  animation: pulse,
+                  builder: (context, child) {
+                    // 1.2 s up, 1.2 s down.
+                    final t = pulse.elapsed.inMilliseconds % 2400 / 1200;
+                    return Transform.scale(
+                      scale: 0.98 + (t <= 1 ? t : 2 - t) * 0.02,
+                      alignment: Alignment.centerLeft,
+                      child: child,
+                    );
+                  },
+                  child: RepaintBoundary(
                     child: FittedBox( // ✅ KEY: text will never overflow
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
@@ -729,8 +735,8 @@ class _TopHeader extends StatelessWidget {
                         ),
                       ),
                     ),
-                  );
-                },
+                  ),
+                ),
               ),
               const SizedBox(height: 4),
               Text(

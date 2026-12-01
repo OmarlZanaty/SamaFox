@@ -77,6 +77,21 @@ class _ProductVideoLayerState extends State<ProductVideoLayer> {
 
   bool _holdsSlot = false;
 
+  /// False while another page covers this one: nobody can see the clip, so it
+  /// stops decoding until the page is back.
+  bool _onScreen = true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final onScreen = TickerMode.of(context);
+    if (onScreen == _onScreen) return;
+    _onScreen = onScreen;
+    final controller = _controller;
+    if (controller == null || !_ready) return;
+    onScreen ? controller.play() : controller.pause();
+  }
+
   void _releaseSlot() {
     if (_holdsSlot) {
       _holdsSlot = false;
@@ -152,7 +167,7 @@ class _ProductVideoLayerState extends State<ProductVideoLayer> {
       await controller.setLooping(true);
       if (!mounted) return;
       setState(() => _ready = true);
-      await controller.play();
+      if (_onScreen) await controller.play();
     } catch (e) {
       // Decoration must never break the screen it decorates. Leave `_ready`
       // false so this renders as empty, exactly like a missing image — and
@@ -179,13 +194,15 @@ class _ProductVideoLayerState extends State<ProductVideoLayer> {
     final controller = _controller;
     if (!_ready || controller == null) return const SizedBox.shrink();
     return IgnorePointer(
-      child: FittedBox(
-        fit: widget.fit,
-        clipBehavior: Clip.hardEdge,
-        child: SizedBox(
-          width: controller.value.size.width,
-          height: controller.value.size.height,
-          child: VideoPlayer(controller),
+      child: RepaintBoundary(
+        child: FittedBox(
+          fit: widget.fit,
+          clipBehavior: Clip.hardEdge,
+          child: SizedBox(
+            width: controller.value.size.width,
+            height: controller.value.size.height,
+            child: VideoPlayer(controller),
+          ),
         ),
       ),
     );

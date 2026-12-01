@@ -5251,9 +5251,10 @@ class _RoomScreenState extends ConsumerState<RoomScreen> with WidgetsBindingObse
                 'assets/images/room/room_bg_cosmic.png', fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => const SizedBox.shrink(),
               )),
+            // An animated background repaints only itself.
             if ((state.roomBackgroundUrl ?? '').trim().isNotEmpty)
               Positioned.fill(
-                child: Builder(builder: (context) {
+                child: RepaintBoundary(child: Builder(builder: (context) {
                   // Full-screen, so decode at screen width and no more — an
                   // uploaded 1080p (or larger) background, animated or not,
                   // otherwise becomes screen-size textures per frame anyway
@@ -5266,7 +5267,7 @@ class _RoomScreenState extends ConsumerState<RoomScreen> with WidgetsBindingObse
                     cacheWidth: w.clamp(360, 1080),
                     errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                   );
-                }),
+                })),
               ),
 
             if (_showGlow)
