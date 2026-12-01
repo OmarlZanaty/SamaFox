@@ -30,7 +30,10 @@ import '../../widgets/app_network_image.dart';
 /// the whole turn, which a rotated-then-counter-rotated widget tree cannot
 /// guarantee at speed.
 class GreedyCatScreen extends ConsumerStatefulWidget {
-  const GreedyCatScreen({super.key});
+  const GreedyCatScreen({super.key, this.repository});
+
+  /// Replaces the server in tests.
+  final GreedyCatRepository? repository;
 
   @override
   ConsumerState<GreedyCatScreen> createState() => _GreedyCatScreenState();
@@ -48,7 +51,8 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
   static const _prefsDenomination = 'greedy_denomination';
   static const _prefsRankScope = 'greedy_rank_scope';
 
-  final GreedyCatRepository _repo = GreedyCatRepository();
+  late final GreedyCatRepository _repo =
+      widget.repository ?? GreedyCatRepository();
   final SocketService _socket = SocketService();
   final GreedyCatSfx _sfx = GreedyCatSfx();
 
@@ -608,16 +612,7 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
                 ),
               ),
             ),
-            SafeArea(
-              bottom: false,
-              child: Column(
-                children: [
-                  _shortcutStrip(),
-                  _header(),
-                  Expanded(child: _dashboard(reduced)),
-                ],
-              ),
-            ),
+            SafeArea(child: _page(reduced)),
             if (_notice != null) _noticeBanner(),
             if (_resultRound != null) _resultCard(reduced),
             if (!reduced && _confetti.isAnimating)
@@ -751,46 +746,48 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
   }
 
   // ── Header ────────────────────────────────────────────────
-  Widget _header() {
+  Widget _header({required bool showBack}) {
     final state = _state;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (showBack) ...[
+            _backToHub(),
+            const SizedBox(width: 8),
+          ],
           _musicButton(),
           const SizedBox(width: 8),
-          _rulesButton(),
-          // Expanded rather than a Spacer plus an intrinsically-sized Column:
-          // the round label is a variable-length Arabic string next to a
-          // variable-length number, and on a 320px screen the pair used to push
-          // the row 124px past its bounds.
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 104),
+            child: FittedBox(fit: BoxFit.scaleDown, child: _rulesButton()),
+          ),
+          const SizedBox(width: 8),
+          // Expanded: the round label is a variable-length Arabic string next to
+          // a variable-length number.
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Container(
-                  margin: const EdgeInsets.only(right: 6),
-                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: GreedyPalette.deepRed,
-                    borderRadius: BorderRadius.circular(13),
-                    border: Border.all(color: GreedyPalette.woodOutline, width: 1.6),
-                  ),
-                  child: Text(
-                    tr('الجولة الحالية ${state?.roundId ?? '—'}', "Current round ${state?.roundId ?? '—'}"),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
-                    ),
+            child: Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                decoration: BoxDecoration(
+                  color: GreedyPalette.deepRed,
+                  borderRadius: BorderRadius.circular(13),
+                  border: Border.all(
+                      color: GreedyPalette.woodOutline, width: 1.6),
+                ),
+                child: Text(
+                  tr('الجولة الحالية ${state?.roundId ?? '—'}', "Current round ${state?.roundId ?? '—'}"),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
-                const SizedBox(height: 6),
-                _luckyDrop(),
-              ],
+              ),
             ),
           ),
         ],
@@ -843,86 +840,29 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
         ),
       );
 
-  /// The LuckyDrop teaser. It reports the live table activity meter, which is
-  /// what the jackpot bar below tracks — deliberately not phrased as a prize.
-  Widget _luckyDrop() {
-    final jackpot = _state?.jackpot ?? GreedyJackpot.empty;
-    final bob = _reducedMotion ? 0.0 : sin(_ambient.value * 2 * pi) * 2.0;
-    return Transform.translate(
-      offset: Offset(0, bob),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(8, 4, 10, 4),
-        decoration: BoxDecoration(
-          color: GreedyPalette.cream.withOpacity(0.94),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: GreedyPalette.gold, width: 2),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const TreasureChest(size: 30),
-            const SizedBox(width: 6),
-            // Flexible + scale-down: the header only leaves this teaser about
-            // 100px on a 320px screen, and its label is a full Arabic phrase.
-            Flexible(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(tr('نشاط الطاولة', "Table activity"),
-                        maxLines: 1,
-                        style: TextStyle(
-                          fontSize: 9.5,
-                          color: GreedyPalette.mutedText,
-                          fontWeight: FontWeight.w700,
-                        )),
-                  ),
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      _compact(jackpot.pot),
-                      maxLines: 1,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        height: 1.05,
-                        fontWeight: FontWeight.w900,
-                        color: GreedyPalette.deepRed,
-                      ),
-                    ),
-                  ),
-                ],
+  // ── Wheel ─────────────────────────────────────────────────
+  /// The largest square that fits what the fixed panels leave. Below 300 the
+  /// whole wheel is scaled, so cards and badges keep their proportions.
+  Widget _wheelZone(bool reduced) => LayoutBuilder(
+        builder: (context, box) {
+          final side = max(0.0, min(box.maxWidth - 8, box.maxHeight));
+          final design = max(side, 300.0);
+          return Center(
+            child: SizedBox(
+              key: const ValueKey('greedy-wheel'),
+              width: side,
+              height: side,
+              child: FittedBox(
+                child: SizedBox(
+                  width: design,
+                  height: design,
+                  child: _wheel(design, reduced),
+                ),
               ),
             ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // ── Wheel ─────────────────────────────────────────────────
-  Widget _wheelZone(BuildContext context, bool reduced) {
-    final media = MediaQuery.of(context);
-    // The wheel is the focal point and must never be squeezed until the food
-    // labels stop being readable, so it claims a share of the *screen* height
-    // and the dashboard below scrolls instead.
-    final side = min(
-      media.size.width - 8,
-      max(240.0, media.size.height * 0.42),
-    );
-    return SizedBox(
-      width: double.infinity,
-      height: side,
-      child: Center(
-        child: SizedBox(
-          width: side,
-          height: side,
-          child: _wheel(side, reduced),
-        ),
-      ),
-    );
-  }
+          );
+        },
+      );
 
   Widget _wheel(double side, bool reduced) {
     final symbols = _layout?.symbols ?? const <GreedySymbol>[];
@@ -1285,42 +1225,66 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
     );
   }
 
-  // ── Dashboard ─────────────────────────────────────────────
-  Widget _dashboard(bool reduced) => LayoutBuilder(
-        builder: (context, c) => ListView(
-          padding: const EdgeInsets.fromLTRB(10, 4, 10, 22),
-          children: [
-            // Client 20/11: the wheel, food buttons and bet chips all fit one
-            // screen with no scrolling; the stats and rankings sit below it.
-            SizedBox(
-              height: (c.maxHeight - 26).clamp(200.0, 4000.0),
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.topCenter,
+  // ── One page ──────────────────────────────────────────────
+  static const _rankRowHeight = 26.0;
+
+  /// Client 21/11: wheel, bets, balance, my history, today's winnings, results,
+  /// table activity and ranking on ONE screen, nothing to scroll to. Every panel
+  /// has a fixed height and the wheel takes what is left; a room's games card
+  /// can be only ~500 logical pixels tall.
+  Widget _page(bool reduced) => LayoutBuilder(
+        builder: (context, box) {
+          final tight = box.maxHeight < 720;
+          final header = tight ? 40.0 : 46.0;
+          final category = tight ? 40.0 : 52.0;
+          final wager = tight ? 46.0 : 58.0;
+          final stats = tight ? 38.0 : 48.0;
+          final jackpot = tight ? 36.0 : 46.0;
+          final results = tight ? 34.0 : 44.0;
+          final ranking = tight ? 32.0 : 40.0;
+          final gap = tight ? 4.0 : 6.0;
+
+          // Height a full-width wheel would not use pays for the extras.
+          var spare = box.maxHeight -
+              (header + category + wager + stats + jackpot + results + ranking) -
+              gap * 7 -
+              (box.maxWidth - 8);
+          final rankRows = spare >= 2 * _rankRowHeight;
+          if (rankRows) spare -= 2 * _rankRowHeight;
+          final strip = spare >= 62;
+
+          Widget panel(String name, double? height, Widget child) => Padding(
+                padding: EdgeInsets.fromLTRB(10, gap, 10, 0),
                 child: SizedBox(
-                  width: c.maxWidth - 20,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _wheelZone(context, reduced),
-                      const SizedBox(height: 4),
-                      _categoryRow(),
-                      const SizedBox(height: 8),
-                      _wagerPanel(),
-                    ],
-                  ),
+                  key: ValueKey('greedy-$name'),
+                  width: double.infinity,
+                  height: height,
+                  child: child,
                 ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            _statsRow(),
-            const SizedBox(height: 8),
-            _jackpotBar(),
-            const SizedBox(height: 8),
-            _resultsStrip(),
-            const SizedBox(height: 8),
-            _rankingCard(),
-          ],
+              );
+
+          return Column(
+            children: [
+              if (strip) _shortcutStrip(),
+              SizedBox(height: header, child: _header(showBack: !strip)),
+              Expanded(child: _wheelZone(reduced)),
+              panel('categories', category, _categoryRow()),
+              panel('wager', wager, _wagerPanel()),
+              panel('stats', stats, _statsRow()),
+              panel('jackpot', jackpot, _jackpotBar()),
+              panel('results', results, _resultsStrip()),
+              panel('ranking', null, _rankingCard(ranking, rankRows)),
+              SizedBox(height: gap),
+            ],
+          );
+        },
+      );
+
+  /// Shrinks [child] instead of overflowing when its panel is too short.
+  Widget _fit(Widget child) => LayoutBuilder(
+        builder: (context, box) => FittedBox(
+          fit: BoxFit.scaleDown,
+          child: SizedBox(width: box.maxWidth, child: child),
         ),
       );
 
@@ -1328,6 +1292,7 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
     final state = _state;
     final enabled = state?.acceptsBets == true;
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
           child: _categoryButton(
@@ -1338,7 +1303,7 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
             enabled,
           ),
         ),
-        const SizedBox(width: 10),
+        const SizedBox(width: 6),
         Expanded(
           child: _categoryButton(
             'salad',
@@ -1348,6 +1313,10 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
             enabled,
           ),
         ),
+        const SizedBox(width: 6),
+        _smallButton(tr('مسح', "Clear"), Icons.delete_sweep_rounded, _clear, enabled),
+        const SizedBox(width: 4),
+        _smallButton(tr('تكرار', "Repeat"), Icons.replay_rounded, _repeat, enabled),
       ],
     );
   }
@@ -1369,7 +1338,6 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
         child: Opacity(
           opacity: enabled ? 1 : 0.55,
           child: Container(
-            height: 62,
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
               gradient: LinearGradient(colors: colors),
@@ -1390,24 +1358,29 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
               children: [
                 // The four member foods, so the split is visible rather than
                 // something the player has to read about in the rules.
-                SizedBox(
-                  width: 40,
-                  height: 40,
-                  child: Stack(
-                    children: [
-                      for (var i = 0; i < members.length && i < 4; i++)
-                        Positioned(
-                          left: (i % 2) * 17.0,
-                          top: (i ~/ 2) * 17.0,
-                          child: FoodIcon(members[i], size: 22),
-                        ),
-                    ],
+                FittedBox(
+                  child: SizedBox(
+                    width: 40,
+                    height: 40,
+                    child: Stack(
+                      children: [
+                        for (var i = 0; i < members.length && i < 4; i++)
+                          Positioned(
+                            left: (i % 2) * 17.0,
+                            top: (i ~/ 2) * 17.0,
+                            child: FoodIcon(members[i], size: 22),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(width: 6),
                 Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
@@ -1430,6 +1403,7 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
                         ),
                     ],
                   ),
+                  ),
                 ),
               ],
             ),
@@ -1444,45 +1418,21 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
     final enabled = _state?.acceptsBets == true;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           colors: [GreedyPalette.jackpotRed, GreedyPalette.deepRed],
         ),
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: GreedyPalette.woodOutline, width: 2),
       ),
-      child: Column(
-        children: [
-          Text(
-            tr('اختر الرهان < اختر الطعام', "Choose bet < Choose food"),
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w900,
-              color: Colors.white,
-            ),
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 54,
-            // A horizontal scroller rather than a squeeze, so the tiles stay
-            // readable down to a 320px-wide phone.
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: denominations.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 7),
-              itemBuilder: (_, i) => _denominationTile(denominations[i], enabled),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(child: _smallButton(tr('مسح', "Clear"), Icons.delete_sweep_rounded, _clear, enabled)),
-              const SizedBox(width: 8),
-              Expanded(child: _smallButton(tr('تكرار', "Repeat"), Icons.replay_rounded, _repeat, enabled)),
-            ],
-          ),
-        ],
+      // A horizontal scroller rather than a squeeze, so the tiles stay
+      // readable down to a 320px-wide phone.
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: denominations.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 7),
+        itemBuilder: (_, i) => _denominationTile(denominations[i], enabled),
       ),
     );
   }
@@ -1553,26 +1503,28 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
       child: GestureDetector(
         onTap: enabled ? onTap : null,
         child: Container(
-          height: 36,
+          width: 42,
           decoration: BoxDecoration(
-            color: Colors.white.withOpacity(0.16),
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: Colors.white.withOpacity(0.55), width: 1.6),
+            color: GreedyPalette.deepRed,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: GreedyPalette.woodOutline, width: 1.8),
           ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 17, color: Colors.white),
-              const SizedBox(width: 5),
-              Text(
-                label,
-                style: const TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w800,
-                  color: Colors.white,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 18, color: Colors.white),
+                Text(
+                  label,
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -1583,6 +1535,7 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
     final state = _state;
     final shake = sin(_shake.value * pi * 6) * (1 - _shake.value) * 7;
     return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(child: _statPill(tr('أرباح اليوم', "Today's winnings"), state?.todayNet ?? 0, signed: true)),
         const SizedBox(width: 7),
@@ -1602,51 +1555,51 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
     final positive = value > 0;
     final negative = value < 0;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 6),
+      alignment: Alignment.center,
       decoration: BoxDecoration(
         color: GreedyPalette.cream,
         borderRadius: BorderRadius.circular(15),
         border: Border.all(color: GreedyPalette.woodOutline, width: 1.8),
       ),
-      child: Column(
-        children: [
-          Text(
-            label,
-            style: const TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: GreedyPalette.mutedText,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: GreedyPalette.mutedText,
+              ),
             ),
-          ),
-          const SizedBox(height: 2),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const CoinEmblem(size: 15),
-              const SizedBox(width: 3),
-              Flexible(
-                child: FittedBox(
-                  child: Text(
-                    signed && positive ? '+${_compact(value)}' : _compact(value),
-                    // A signed number inside an RTL paragraph gets its sign
-                    // reordered to the far side — "+475.0K" renders as
-                    // "475.0K+". Forcing the run LTR keeps the sign attached.
-                    textDirection: TextDirection.ltr,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w900,
-                      color: signed && positive
-                          ? const Color(0xFF1B8A54)
-                          : signed && negative
-                              ? GreedyPalette.deepRed
-                              : GreedyPalette.darkText,
-                    ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CoinEmblem(size: 15),
+                const SizedBox(width: 3),
+                Text(
+                  signed && positive ? '+${_compact(value)}' : _compact(value),
+                  // A signed number inside an RTL paragraph gets its sign
+                  // reordered to the far side — "+475.0K" renders as
+                  // "475.0K+". Forcing the run LTR keeps the sign attached.
+                  textDirection: TextDirection.ltr,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w900,
+                    color: signed && positive
+                        ? const Color(0xFF1B8A54)
+                        : signed && negative
+                            ? GreedyPalette.deepRed
+                            : GreedyPalette.darkText,
                   ),
                 ),
-              ),
-            ],
-          ),
-        ],
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1655,59 +1608,68 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
     final jackpot = _state?.jackpot ?? GreedyJackpot.empty;
     final milestones = jackpot.milestones;
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 9, 12, 11),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 1),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           colors: [Color(0xFFFF6E8A), GreedyPalette.jackpotRed],
         ),
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(color: GreedyPalette.woodOutline, width: 2),
       ),
-      child: Column(
+      child: _fit(Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             children: [
-              Flexible(
+              Expanded(
+                flex: 5,
                 child: Text(
-                  tr('نشاط الطاولة', "Table activity"),
+                  '${tr('نشاط الطاولة', "Table activity")} ${_compact(jackpot.pot)}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
+                  style: const TextStyle(
+                    fontSize: 12,
                     fontWeight: FontWeight.w900,
                     color: Colors.white,
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              // Expanded, so it still sits hard against the far edge the way a
-              // Spacer used to put it — but shrinks instead of overflowing.
               Expanded(
+                flex: 3,
                 child: Text(
                   jackpot.nextMilestone == null
                       ? tr('اكتملت كل المراحل', "All milestones completed")
                       : tr('التالي ${_compact(jackpot.nextMilestone!)}', "Next ${_compact(jackpot.nextMilestone!)}"),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
+                  textAlign: TextAlign.center,
                   style: const TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 11,
                     fontWeight: FontWeight.w700,
                     color: GreedyPalette.warmPale,
                   ),
                 ),
               ),
+              for (var i = 0; i < milestones.length; i++)
+                TreasureChest(
+                  size: 16,
+                  opened: i < jackpot.reached,
+                  locked: i >= jackpot.reached,
+                ),
             ],
           ),
-          const SizedBox(height: 7),
+          const SizedBox(height: 3),
           ClipRRect(
-            borderRadius: BorderRadius.circular(9),
+            borderRadius: BorderRadius.circular(5),
             child: SizedBox(
-              height: 15,
+              height: 8,
+              width: double.infinity,
               child: Stack(
+                fit: StackFit.expand,
                 children: [
                   Container(color: GreedyPalette.deepRed.withOpacity(0.65)),
                   FractionallySizedBox(
+                    alignment: AlignmentDirectional.centerStart,
                     widthFactor: jackpot.progress,
                     child: Container(
                       decoration: const BoxDecoration(
@@ -1721,47 +1683,15 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
               ),
             ),
           ),
-          const SizedBox(height: 6),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              for (var i = 0; i < milestones.length; i++)
-                Expanded(
-                  child: Column(
-                    children: [
-                      TreasureChest(
-                        size: 24,
-                        opened: i < jackpot.reached,
-                        locked: i >= jackpot.reached,
-                      ),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          _compact(milestones[i]),
-                          maxLines: 1,
-                          style: TextStyle(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w800,
-                            color: i < jackpot.reached
-                                ? GreedyPalette.gold
-                                : Colors.white70,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
         ],
-      ),
+      )),
     );
   }
 
   Widget _resultsStrip() {
     final history = _state?.history.reversed.toList() ?? const <GreedyHistoryEntry>[];
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         color: const Color(0xFFF2586C),
         borderRadius: BorderRadius.circular(18),
@@ -1771,32 +1701,40 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
         children: [
           Text(
             tr('النتائج:', "Results:"),
-            style: TextStyle(
-              fontSize: 13.5,
+            style: const TextStyle(
+              fontSize: 12.5,
               fontWeight: FontWeight.w900,
               color: Colors.white,
             ),
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: SizedBox(
-              height: 44,
-              child: history.isEmpty
-                  ? Align(
-                      alignment: Alignment.centerRight,
-                      child: Text(
-                        tr('لا توجد نتائج بعد', "No results yet"),
-                        style: TextStyle(
-                            fontSize: 12, color: Colors.white70),
-                      ),
-                    )
-                  : ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: history.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 6),
-                      itemBuilder: (_, i) => _resultToken(history[i], i == 0),
+            child: history.isEmpty
+                ? Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Text(
+                      tr('لا توجد نتائج بعد', "No results yet"),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 12, color: Colors.white70),
                     ),
-            ),
+                  )
+                : ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: history.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 4),
+                    // Room for the «جديد» tag, then fit the row height.
+                    itemBuilder: (_, i) => FittedBox(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(2, 4, 2, 0),
+                        child: SizedBox(
+                          height: 40,
+                          child: _resultToken(history[i], i == 0),
+                        ),
+                      ),
+                    ),
+                  ),
           ),
         ],
       ),
@@ -1852,89 +1790,108 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
     );
   }
 
-  Widget _rankingCard() {
+  Widget _rankingCard(double height, bool withRows) {
     final top = _ranking.isEmpty ? null : _ranking.first;
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           colors: [Color(0xFFFF7C9C), Color(0xFFE8536E)],
         ),
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(color: GreedyPalette.woodOutline, width: 2),
       ),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              Text(
-                tr('ترتيب اليوم', "Today's ranking"),
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w900,
-                  color: Colors.white,
-                ),
-              ),
-              Container(
-                width: 1.6,
-                height: 26,
-                margin: const EdgeInsets.symmetric(horizontal: 10),
-                color: Colors.white38,
-              ),
-              if (top == null)
-                Expanded(
-                  child: Text(
-                    tr('لم يفز أحد بعد اليوم', "No winners yet today"),
-                    style: TextStyle(fontSize: 12.5, color: Colors.white70),
-                  ),
-                )
-              else ...[
-                _avatar(top.avatarUrl, top.name, 30),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    top.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white,
+          SizedBox(
+            height: height - 4,
+            child: Row(
+              children: [
+                Flexible(
+                  flex: 3,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      tr('ترتيب اليوم', "Today's ranking"),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w900,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
                 ),
-                const CoinEmblem(size: 17),
-                const SizedBox(width: 3),
-                Text(
-                  _compact(top.score),
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w900,
-                    color: GreedyPalette.gold,
+                const SizedBox(width: 6),
+                Expanded(
+                  flex: 5,
+                  child: _fit(Row(
+                    children: [
+                      if (top == null)
+                        Expanded(
+                          child: Text(
+                            tr('لم يفز أحد بعد اليوم', "No winners yet today"),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 11.5, color: Colors.white70),
+                          ),
+                        )
+                      else ...[
+                        _avatar(top.avatarUrl, top.name, 24),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            top.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          _compact(top.score),
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w900,
+                            color: GreedyPalette.gold,
+                          ),
+                        ),
+                      ],
+                    ],
+                  )),
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  flex: 4,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _rankTab(tr('الإقليم', "Region"), 'region', GreedyPalette.cream),
+                        const SizedBox(width: 4),
+                        _rankTab(tr('العالمي', "Global"), 'global', const Color(0xFFA8F0D0)),
+                      ],
+                    ),
                   ),
                 ),
               ],
-            ],
+            ),
           ),
-          if (_ranking.length > 1) ...[
-            const SizedBox(height: 8),
-            for (final row in _ranking.skip(1).take(2)) _rankRow(row),
-          ],
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(child: _rankTab(tr('ترتيب الإقليم', "Regional ranking"), 'region', GreedyPalette.cream)),
-              const SizedBox(width: 9),
-              Expanded(
-                  child: _rankTab(tr('الترتيب العالمي', "Global ranking"), 'global', const Color(0xFFA8F0D0))),
-            ],
-          ),
+          if (withRows)
+            for (final row in _ranking.skip(1).take(2))
+              SizedBox(height: _rankRowHeight, child: _fit(_rankRow(row))),
         ],
       ),
     );
   }
 
   Widget _rankRow(GreedyRankRow row) => Padding(
-        padding: const EdgeInsets.only(top: 6),
+        padding: const EdgeInsets.only(top: 4),
         child: Row(
           children: [
             SizedBox(
@@ -2017,39 +1974,32 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
       onTap: () => _setRankScope(scope),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
-        height: 38,
+        height: 26,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
           color: selected ? colour : colour.withOpacity(0.45),
-          borderRadius: BorderRadius.circular(19),
+          borderRadius: BorderRadius.circular(13),
           border: Border.all(
             color: selected ? GreedyPalette.woodOutline : Colors.transparent,
-            width: 2.4,
+            width: 2,
           ),
         ),
-        child: Center(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (selected)
-                const Padding(
-                  padding: EdgeInsets.only(left: 4),
-                  child: Icon(Icons.check_rounded,
-                      size: 15, color: GreedyPalette.woodOutline),
-                ),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
-                    color: GreedyPalette.darkText,
-                  ),
-                ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (selected)
+              const Icon(Icons.check_rounded,
+                  size: 13, color: GreedyPalette.woodOutline),
+            Text(
+              label,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+                color: GreedyPalette.darkText,
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -2117,9 +2067,14 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
               child: Container(color: Colors.black.withOpacity(0.45)),
             ),
           ),
-          Align(
-            alignment: Alignment.center,
-            child: TweenAnimationBuilder<double>(
+          // A short games card cannot hold the popup at full size: shrink it.
+          Center(
+            child: LayoutBuilder(
+              builder: (context, box) => FittedBox(
+                fit: BoxFit.scaleDown,
+                child: SizedBox(
+                  width: min(box.maxWidth, 420.0),
+                  child: TweenAnimationBuilder<double>(
               tween: Tween(begin: reduced ? 1 : 0, end: 1),
               duration: Duration(milliseconds: reduced ? 1 : 420),
               curve: Curves.easeOutBack,
@@ -2238,6 +2193,9 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
                 ),
               ),
             ),
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -2249,15 +2207,18 @@ class _GreedyCatScreenState extends ConsumerState<GreedyCatScreen>
         padding: const EdgeInsets.symmetric(vertical: 3),
         child: Row(
           children: [
-            Text(
-              label,
-              style: const TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-                color: GreedyPalette.mutedText,
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: GreedyPalette.mutedText,
+                ),
               ),
             ),
-            const Spacer(),
             const CoinEmblem(size: 16),
             const SizedBox(width: 4),
             Text(
