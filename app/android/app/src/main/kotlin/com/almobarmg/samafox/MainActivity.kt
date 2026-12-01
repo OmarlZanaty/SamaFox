@@ -154,7 +154,9 @@ class MainActivity : FlutterActivity() {
                 "unwatch" -> { unwatchRecordings(); savedAudioMode = null; result.success(true) }
                 "yieldCommunication" -> {
                     val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                    if (savedAudioMode == null) savedAudioMode = am.mode
+                    if (savedAudioMode == null && am.mode != AudioManager.MODE_NORMAL) {
+                        savedAudioMode = am.mode
+                    }
                     // Always written: our own call-mode request can be pending
                     // while the phone still reports normal (Android 12+).
                     am.mode = AudioManager.MODE_NORMAL

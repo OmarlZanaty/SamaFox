@@ -82,11 +82,13 @@ class LiveKitVoiceEngine implements VoiceEngine {
       await AudioRoute.instance.setVoiceLive(false);
       return;
     }
-    // Native first when taking the mode back, so the players write last.
+    // Native first: it has to read the mode before the players rewrite it, and
+    // when taking it back the players write last.
     final released = _callModeReleased;
-    if (released) await AudioRoute.instance.setVoiceLive(false);
-    await MicShare.instance.setCallModeReleased(released);
-    if (!released) await AudioRoute.instance.setVoiceLive(true);
+    if (!kIsWeb && Platform.isAndroid) {
+      await MicShare.instance.setCallModeReleased(released);
+    }
+    await AudioRoute.instance.setVoiceLive(!released);
   }
 
   // ── sharing the microphone with other apps ───────────────────────────────

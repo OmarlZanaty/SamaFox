@@ -327,9 +327,9 @@ class WebRTCAudioService implements VoiceEngine {
   Future<void> _syncVoiceMode() async {
     if (kIsWeb || !Platform.isAndroid || !_initialized) return;
     final released = _callModeReleased;
-    if (released) await AudioRoute.instance.setVoiceLive(false);
+    // Native first: it has to read the mode before the players rewrite it.
     await MicShare.instance.setCallModeReleased(released);
-    if (!released) await AudioRoute.instance.setVoiceLive(true);
+    await AudioRoute.instance.setVoiceLive(!released);
   }
 
   void _watchMicShare() {

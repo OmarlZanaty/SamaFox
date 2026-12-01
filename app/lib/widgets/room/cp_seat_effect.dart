@@ -183,8 +183,6 @@ class CpHeartSprites {
 
   ui.Image _get(String key, Size size, double scale, void Function(Canvas) draw) {
     return _images.putIfAbsent(key, () {
-      // Only the current seat sizes are worth keeping.
-      if (_images.length > 11) dispose();
       rendered++;
       final recorder = ui.PictureRecorder();
       final canvas = Canvas(recorder)..scale(scale);
@@ -195,6 +193,12 @@ class CpHeartSprites {
       picture.dispose();
       return image;
     });
+  }
+
+  /// Only the current seat sizes are worth keeping. Called before a frame
+  /// takes any bitmap, never while one is being drawn.
+  void trim() {
+    if (_images.length > 11) dispose();
   }
 
   void dispose() {
@@ -249,6 +253,7 @@ class _HeartPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    sprites.trim();
     final turns = clock.elapsed.inMicroseconds / _turnDuration.inMicroseconds;
     for (final s in specs) {
       _paintOne(canvas, s, turns);
