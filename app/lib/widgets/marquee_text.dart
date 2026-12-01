@@ -1,6 +1,8 @@
-import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+
+import 'ambient_clock.dart';
 
 /// #43 — "لو اسم الروم طويل ومش ظاهر كامل، يمشي من الشمال لليمين لحد ما يظهر
 /// الاسم كامل — سواء داخل الروم أو على كارت الروم في القائمة بالخارج."
@@ -9,6 +11,9 @@ import 'package:flutter/material.dart';
 /// only starts scrolling when it genuinely overflows — a name that fits should
 /// never wander, which is why this measures first instead of animating
 /// unconditionally.
+///
+/// It scrolls for as long as it is on screen. The text is drawn once and then
+/// only moved, at [AmbientClock]'s low rate.
 class MarqueeText extends StatefulWidget {
   const MarqueeText(
     this.text, {
@@ -18,7 +23,6 @@ class MarqueeText extends StatefulWidget {
     this.velocity = 26,
     this.pause = const Duration(seconds: 1),
     this.gap = 40,
-    this.cycles,
   });
 
   final String text;
@@ -36,76 +40,61 @@ class MarqueeText extends StatefulWidget {
   /// Blank space after the text before it wraps back into view.
   final double gap;
 
-  /// Round trips before the text rests at its start; null scrolls forever.
-  final int? cycles;
+  /// How far the text has travelled after [elapsed]: hold, go to [max], hold,
+  /// come back, and again for ever.
+  @visibleForTesting
+  static double offsetAt(Duration elapsed, double max, double velocity, Duration pause) {
+    if (max <= 0) return 0;
+    final travel = (max / velocity * 1000).clamp(600, 20000).toDouble();
+    final hold = pause.inMilliseconds.toDouble();
+    final t = elapsed.inMilliseconds % (2 * (travel + hold));
+    if (t < hold) return 0;
+    if (t < hold + travel) return max * (t - hold) / travel;
+    if (t < 2 * hold + travel) return max;
+    return max * (1 - (t - 2 * hold - travel) / travel);
+  }
 
   @override
   State<MarqueeText> createState() => _MarqueeTextState();
 }
 
-class _MarqueeTextState extends State<MarqueeText> with SingleTickerProviderStateMixin {
-  final ScrollController _scroll = ScrollController();
-  Timer? _timer;
-  bool _running = false;
+class _MarqueeTextState extends State<MarqueeText> {
+  final AmbientClock _clock = AmbientClock();
+  final ValueNotifier<double> _offset = ValueNotifier(0);
+  double _max = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _clock.addListener(_move);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _clock.onScreen = TickerMode.of(context);
+  }
 
   @override
   void didUpdateWidget(covariant MarqueeText oldWidget) {
     super.didUpdateWidget(oldWidget);
     // A renamed room restarts the cycle from the beginning.
     if (oldWidget.text != widget.text) {
-      _stop();
-      if (_scroll.hasClients) _scroll.jumpTo(0);
+      _clock.reset();
+      _offset.value = 0;
     }
   }
+
+  // The notifier only tells its listeners when the value changes, so the
+  // pauses at each end cost no frames.
+  void _move() => _offset.value =
+      MarqueeText.offsetAt(_clock.elapsed, _max, widget.velocity, widget.pause);
 
   @override
   void dispose() {
-    _stop();
-    _scroll.dispose();
+    _clock.dispose();
+    _offset.dispose();
     super.dispose();
-  }
-
-  void _stop() {
-    _timer?.cancel();
-    _timer = null;
-    _running = false;
-  }
-
-  /// Starts the back-and-forth once, after the first frame that proves the text
-  /// really is wider than its box.
-  void _ensureRunning() {
-    if (_running) return;
-    _running = true;
-    _timer = Timer(widget.pause, _cycle);
-  }
-
-  Future<void> _cycle() async {
-    var done = 0;
-    // `_running` stays true after the last trip, so a rebuild does not restart it.
-    while (mounted && _scroll.hasClients && (widget.cycles == null || done++ < widget.cycles!)) {
-      final max = _scroll.position.maxScrollExtent;
-      if (max <= 0) {
-        // The name now fits (window resize, rename) — stop rather than spin.
-        _running = false;
-        return;
-      }
-      final ms = (max / widget.velocity * 1000).clamp(600, 20000).toInt();
-      await _scroll.animateTo(
-        max,
-        duration: Duration(milliseconds: ms),
-        curve: Curves.linear,
-      );
-      if (!mounted) return;
-      await Future<void>.delayed(widget.pause);
-      if (!mounted || !_scroll.hasClients) return;
-      await _scroll.animateTo(
-        0,
-        duration: Duration(milliseconds: ms),
-        curve: Curves.linear,
-      );
-      if (!mounted) return;
-      await Future<void>.delayed(widget.pause);
-    }
   }
 
   @override
@@ -117,11 +106,15 @@ class _MarqueeTextState extends State<MarqueeText> with SingleTickerProviderStat
           text: TextSpan(text: widget.text, style: style),
           maxLines: 1,
           textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
         )..layout();
 
         final overflows = painter.width > constraints.maxWidth;
+        _max = overflows ? painter.width + widget.gap - constraints.maxWidth : 0;
+        _clock.wanted = overflows;
+        final height = painter.height;
+        painter.dispose();
         if (!overflows) {
-          _stop();
           return Text(
             widget.text,
             maxLines: 1,
@@ -130,22 +123,29 @@ class _MarqueeTextState extends State<MarqueeText> with SingleTickerProviderStat
           );
         }
 
-        // Scheduled rather than called inline: starting an animation during
-        // layout would throw.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _ensureRunning();
-        });
-
-        return SizedBox(
-          height: painter.height,
-          child: ListView(
-            controller: _scroll,
-            scrollDirection: Axis.horizontal,
-            physics: const NeverScrollableScrollPhysics(),
-            children: [
-              Text(widget.text, maxLines: 1, style: style),
-              SizedBox(width: widget.gap),
-            ],
+        // The start of the name is on the right in an Arabic layout, so the
+        // text travels right there and left in a left-to-right one.
+        final sign = Directionality.of(context) == TextDirection.rtl ? 1.0 : -1.0;
+        return RepaintBoundary(
+          child: SizedBox(
+            width: math.max(0, constraints.maxWidth),
+            height: height,
+            child: ClipRect(
+              child: ValueListenableBuilder<double>(
+                valueListenable: _offset,
+                builder: (_, offset, child) => Transform.translate(
+                  offset: Offset(sign * offset, 0),
+                  child: child,
+                ),
+                child: OverflowBox(
+                  alignment: AlignmentDirectional.centerStart,
+                  maxWidth: double.infinity,
+                  child: RepaintBoundary(
+                    child: Text(widget.text, maxLines: 1, softWrap: false, style: style),
+                  ),
+                ),
+              ),
+            ),
           ),
         );
       },

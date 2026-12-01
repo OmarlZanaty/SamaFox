@@ -63,8 +63,8 @@ void main() {
   });
 
   testWidgets('neighbouring numbers on different rows get nothing', (tester) async {
-    // 8 seats lay out as 4 + 4, so seats 4 and 5 are not side by side.
-    await tester.pumpWidget(_grid({4: 1, 5: 2}, [_heart]));
+    // 8 seats lay out as 5 + 3, so seats 5 and 6 are not side by side.
+    await tester.pumpWidget(_grid({5: 1, 6: 2}, [_heart]));
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.byType(CpSeatEffectLayer), findsNothing);
   });

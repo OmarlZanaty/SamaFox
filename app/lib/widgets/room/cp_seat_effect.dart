@@ -1,8 +1,10 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
 import '../../services/socket_service.dart';
+import '../ambient_clock.dart';
 
 /// A CP pair sitting on two neighbouring seats.
 class CpEffectPair {
@@ -45,11 +47,13 @@ class CpSeatEffectLayer extends StatefulWidget {
   State<CpSeatEffectLayer> createState() => _CpSeatEffectLayerState();
 }
 
-class _CpSeatEffectLayerState extends State<CpSeatEffectLayer> with SingleTickerProviderStateMixin {
-  /// Only the heart layer animates. Created in initState, never lazily: a
-  /// lazy controller first touched in dispose() looks up TickerMode on a
-  /// deactivated element and throws (the badge layer never builds one).
-  AnimationController? _ctrl;
+class _CpSeatEffectLayerState extends State<CpSeatEffectLayer> {
+  /// Only the heart layer animates (the badge layer never builds a clock).
+  /// It beats for as long as the pair sits there.
+  AmbientClock? _clock;
+
+  /// The blurred parts of the heart, rendered once and then only moved.
+  final CpHeartSprites _sprites = CpHeartSprites();
 
   /// Seat centres in this layer's coordinates, measured after layout.
   final Map<int, Offset> _centres = {};
@@ -60,11 +64,14 @@ class _CpSeatEffectLayerState extends State<CpSeatEffectLayer> with SingleTicker
   @override
   void initState() {
     super.initState();
-    if (!widget.badgesOnly) {
-      _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 2600));
-      _play();
-    }
+    if (!widget.badgesOnly) _clock = AmbientClock();
     _scheduleMeasure();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _clock?.onScreen = TickerMode.of(context);
   }
 
   @override
@@ -72,19 +79,7 @@ class _CpSeatEffectLayerState extends State<CpSeatEffectLayer> with SingleTicker
     super.didUpdateWidget(oldWidget);
     final live = widget.pairs.map((p) => p.link.id).toSet();
     _since.removeWhere((k, _) => !live.contains(k));
-    if (_seating(oldWidget.pairs) != _seating(widget.pairs)) _play();
     _scheduleMeasure();
-  }
-
-  static String _seating(List<CpEffectPair> pairs) =>
-      pairs.map((p) => '${p.link.id}:${p.seatA}:${p.seatB}').join(',');
-
-  /// A few turns when a pair sits down or moves, then the heart holds still:
-  /// repeating for as long as they sat there repainted its blurs at 60 fps.
-  void _play() {
-    _ctrl
-      ?..value = 0
-      ..repeat(count: 3);
   }
 
   void _scheduleMeasure() {
@@ -119,7 +114,8 @@ class _CpSeatEffectLayerState extends State<CpSeatEffectLayer> with SingleTicker
 
   @override
   void dispose() {
-    _ctrl?.dispose();
+    _clock?.dispose();
+    _sprites.dispose();
     super.dispose();
   }
 
@@ -136,23 +132,29 @@ class _CpSeatEffectLayerState extends State<CpSeatEffectLayer> with SingleTicker
       if (dur > 0 && now.difference(since).inSeconds >= dur) continue;
       visible.add(_HeartSpec(a: a, b: b, speed: p.link.animationSpeed.clamp(0.25, 4.0), level: p.link.level));
     }
+    _clock?.wanted = visible.isNotEmpty;
     if (visible.isEmpty) {
       // Re-check once the seats have laid out.
       if (widget.pairs.isNotEmpty) _scheduleMeasure();
       return const SizedBox.expand();
     }
     if (widget.badgesOnly) {
-      return CustomPaint(
-        size: Size.infinite,
-        painter: _LevelBadgePainter(specs: visible, seatSize: widget.seatSize),
+      return RepaintBoundary(
+        child: CustomPaint(
+          size: Size.infinite,
+          painter: _LevelBadgePainter(specs: visible, seatSize: widget.seatSize),
+        ),
       );
     }
     return RepaintBoundary(
-      child: AnimatedBuilder(
-        animation: _ctrl!,
-        builder: (_, __) => CustomPaint(
-          size: Size.infinite,
-          painter: _HeartPainter(specs: visible, t: _ctrl!.value, seatSize: widget.seatSize),
+      child: CustomPaint(
+        size: Size.infinite,
+        painter: _HeartPainter(
+          specs: visible,
+          clock: _clock!,
+          sprites: _sprites,
+          seatSize: widget.seatSize,
+          pixelRatio: math.min(2.0, MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0),
         ),
       ),
     );
@@ -165,13 +167,58 @@ class _HeartSpec {
   final Offset b;
   final double speed;
   final int level;
+
+  bool same(_HeartSpec o) => a == o.a && b == o.b && speed == o.speed && level == o.level;
+}
+
+const _turnDuration = Duration(milliseconds: 2600);
+
+/// Bitmaps of everything blurred in the heart. A blur filter costs a render
+/// pass every time it is drawn; a bitmap costs a copy.
+class CpHeartSprites {
+  final Map<String, ui.Image> _images = {};
+
+  /// How many bitmaps have been rendered (for tests: it must not grow per frame).
+  int rendered = 0;
+
+  ui.Image _get(String key, Size size, double scale, void Function(Canvas) draw) {
+    return _images.putIfAbsent(key, () {
+      // Only the current seat sizes are worth keeping.
+      if (_images.length > 11) dispose();
+      rendered++;
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder)..scale(scale);
+      draw(canvas);
+      final picture = recorder.endRecording();
+      final image = picture.toImageSync(
+          (size.width * scale).ceil(), (size.height * scale).ceil());
+      picture.dispose();
+      return image;
+    });
+  }
+
+  void dispose() {
+    for (final image in _images.values) {
+      image.dispose();
+    }
+    _images.clear();
+  }
 }
 
 class _HeartPainter extends CustomPainter {
-  _HeartPainter({required this.specs, required this.t, required this.seatSize});
+  _HeartPainter({
+    required this.specs,
+    required this.clock,
+    required this.sprites,
+    required this.seatSize,
+    required this.pixelRatio,
+  }) : super(repaint: clock);
+
   final List<_HeartSpec> specs;
-  final double t; // 0..1
+  final AmbientClock clock;
+  final CpHeartSprites sprites;
   final double seatSize;
+  final double pixelRatio;
 
   static const _gold = Color(0xFFFFD36E);
   static const _pink = Color(0xFFFF4F9A);
@@ -185,7 +232,7 @@ class _HeartPainter extends CustomPainter {
     return Offset(x / 17, -y / 17);
   }
 
-  Path _heartPath(Offset c, double w, double h, double squashX) {
+  static Path _heartPath(Offset c, double w, double h, double squashX) {
     final path = Path();
     const steps = 96;
     for (var i = 0; i <= steps; i++) {
@@ -202,13 +249,27 @@ class _HeartPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final turns = clock.elapsed.inMicroseconds / _turnDuration.inMicroseconds;
     for (final s in specs) {
-      _paintOne(canvas, s);
+      _paintOne(canvas, s, turns);
     }
   }
 
-  void _paintOne(Canvas canvas, _HeartSpec s) {
-    final phase = (t * s.speed) % 1.0;
+  /// Draws [image] (rendered at [pixelRatio]) as a [size] box centred on [c].
+  void _blit(Canvas canvas, ui.Image image, Offset c, Size size, double alpha) {
+    canvas.drawImageRect(
+      image,
+      Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+      Rect.fromCenter(center: c, width: size.width, height: size.height),
+      Paint()
+        ..filterQuality = FilterQuality.low
+        ..color = Colors.white.withValues(alpha: alpha),
+    );
+  }
+
+  void _paintOne(Canvas canvas, _HeartSpec s, double turns) {
+    // Not `t * speed` of a wrapped t: that jumped at every wrap.
+    final phase = (turns * s.speed) % 1.0;
     final tau = 2 * math.pi;
     final mid = Offset((s.a.dx + s.b.dx) / 2, (s.a.dy + s.b.dy) / 2);
     final span = (s.a - s.b).distance;
@@ -249,24 +310,35 @@ class _HeartPainter extends CustomPainter {
       colors: const [_gold, _pink, _violet, _gold],
     ).createShader(bounds);
 
-    // Glow.
-    canvas.drawPath(
-      front,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 10
-        ..shader = gradient
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9)
-        ..color = Colors.white.withOpacity(glowAlpha),
-    );
-    // Soft fill so the heart reads as a shape, never opaque enough to hide anything.
-    canvas.drawPath(
-      front,
-      Paint()
-        ..style = PaintingStyle.fill
-        ..shader = RadialGradient(
-          colors: [_pink.withOpacity(0.10), _pink.withOpacity(0.0)],
-        ).createShader(bounds),
+    // Glow and soft fill: one cached bitmap, squashed and pulsed with the
+    // heart. The fill keeps the shape readable without hiding anything.
+    const pad = 30.0;
+    final glowSize = Size(w + pad * 2, h + pad * 2);
+    final glow = sprites._get('glow ${w.round()} ${h.round()}', glowSize, pixelRatio, (c) {
+      final path = _heartPath(glowSize.center(Offset.zero), w, h, 1);
+      final box = path.getBounds();
+      c.drawPath(
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 10
+          ..shader = const SweepGradient(colors: [_gold, _pink, _violet, _gold]).createShader(box)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9),
+      );
+      c.drawPath(
+        path,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [_pink.withValues(alpha: 0.10), _pink.withValues(alpha: 0.0)],
+          ).createShader(box),
+      );
+    });
+    _blit(
+      canvas,
+      glow,
+      centre - Offset(turn * seatSize * 0.1, 0),
+      Size(glowSize.width * squash * pulse, glowSize.height * pulse),
+      glowAlpha,
     );
     // Crisp rim.
     canvas.drawPath(
@@ -291,6 +363,18 @@ class _HeartPainter extends CustomPainter {
     }
 
     // Particles orbiting the rim.
+    const dotBox = Size(12, 12);
+    ui.Image dot(String key, Color color) => sprites._get(key, dotBox, pixelRatio, (c) {
+          c.drawCircle(
+            dotBox.center(Offset.zero),
+            3,
+            Paint()
+              ..color = color
+              ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.2),
+          );
+        });
+    final goldDot = dot('dot gold', _gold);
+    final whiteDot = dot('dot white', Colors.white);
     final metrics = front.computeMetrics().toList();
     if (metrics.isNotEmpty) {
       final m = metrics.first;
@@ -302,12 +386,12 @@ class _HeartPainter extends CustomPainter {
         final twinkle = 0.5 + 0.5 * math.sin((phase * 6 + i * 0.7) * tau);
         final r = 1.2 + 1.8 * twinkle;
         final outward = Offset(-tan.vector.dy, tan.vector.dx) * (3 + 4 * twinkle);
-        canvas.drawCircle(
+        _blit(
+          canvas,
+          i.isEven ? goldDot : whiteDot,
           tan.position + outward,
-          r,
-          Paint()
-            ..color = (i.isEven ? _gold : Colors.white).withOpacity(0.35 + 0.55 * twinkle)
-            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.2),
+          dotBox * (r / 3),
+          0.35 + 0.55 * twinkle,
         );
       }
     }
@@ -334,17 +418,25 @@ class _HeartPainter extends CustomPainter {
         ..color = Colors.white.withOpacity(0.9),
     );
     canvas.restore();
-    canvas.drawCircle(
-      c,
-      r * 2.2,
-      Paint()
-        ..color = _gold.withOpacity(0.35)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
-    );
+    const haloBox = Size(52, 52);
+    final halo = sprites._get('halo', haloBox, pixelRatio, (canvas) {
+      canvas.drawCircle(
+        haloBox.center(Offset.zero),
+        13,
+        Paint()
+          ..color = _gold
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+      );
+    });
+    _blit(canvas, halo, c, haloBox * (r * 2.2 / 13), 0.35);
   }
 
   @override
-  bool shouldRepaint(covariant _HeartPainter old) => true;
+  bool shouldRepaint(covariant _HeartPainter old) =>
+      old.specs.length != specs.length ||
+      old.seatSize != seatSize ||
+      old.pixelRatio != pixelRatio ||
+      Iterable<int>.generate(specs.length).any((i) => !specs[i].same(old.specs[i]));
 }
 
 /// The pair's CP level: a small pink heart with the number, on the heart's
@@ -360,7 +452,7 @@ class _LevelBadgePainter extends CustomPainter {
       final mid = Offset((s.a.dx + s.b.dx) / 2, (s.a.dy + s.b.dy) / 2);
       final d = (seatSize * 0.46).clamp(16.0, 26.0);
       final c = mid - Offset(0, seatSize * 0.28);
-      final heart = _HeartPainter(specs: const [], t: 0, seatSize: seatSize)._heartPath(c, d, d, 1);
+      final heart = _HeartPainter._heartPath(c, d, d, 1);
       canvas.drawPath(heart, Paint()
         ..color = const Color(0xAAFF4FA3)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4));
@@ -383,5 +475,8 @@ class _LevelBadgePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _LevelBadgePainter old) => true;
+  bool shouldRepaint(covariant _LevelBadgePainter old) =>
+      old.specs.length != specs.length ||
+      old.seatSize != seatSize ||
+      Iterable<int>.generate(specs.length).any((i) => !specs[i].same(old.specs[i]));
 }
