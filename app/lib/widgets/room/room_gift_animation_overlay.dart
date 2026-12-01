@@ -14,6 +14,7 @@ import '../../gifts/models/gift.dart';
 import '../../gifts/services/gift_socket_service.dart';
 import '../../gifts/widgets/fireworks_overlay.dart';
 import 'room_gift_player.dart';
+import '../../services/crash_reporter.dart';
 import '../../l10n/tr.dart';
 
 /// Full-screen gift animation stack. Mount above the voice room UI.
@@ -145,7 +146,10 @@ class _GiftAnimationOverlayState extends State<GiftAnimationOverlay>
 
     // SPEC52 #23 — the user switched gift effects off: nothing is drawn for
     // him (the event itself was still received and counted elsewhere).
-    if (!EffectsPrefs.instance.giftEffects.value) return;
+    if (!EffectsPrefs.instance.giftEffects.value) {
+      CrashReporter.breadcrumb('fx gift skipped: switched off on this phone');
+      return;
+    }
 
     // Video gifts carry sound and a real clip — repeating that N times for a
     // ×N send would replay the same video N times over each other. They play
@@ -213,7 +217,11 @@ class _GiftAnimationOverlayState extends State<GiftAnimationOverlay>
 
     final end = widget.resolvePosition(event.recipientId);
 
-    final controller = AnimationController(vsync: this, duration: _flightDuration);
+    // Effects are content, not decoration: with "remove animations" on
+    // (Samsung accessibility / power saving) Flutter would otherwise run
+    // them at 5% of their length, i.e. a flash nobody sees.
+    final controller = AnimationController(
+        vsync: this, duration: _flightDuration, animationBehavior: AnimationBehavior.preserve);
 
     final flight = _Flight(
       id: ++_flightSeq,
@@ -270,6 +278,7 @@ class _GiftAnimationOverlayState extends State<GiftAnimationOverlay>
   void _onMemoryPressure() {
     if (!mounted) return;
     if (_flights.isEmpty && _vipBursts.isEmpty && _videoShows.isEmpty) return;
+    CrashReporter.breadcrumb('fx cleared: phone short of memory');
     final gone = List.of(_flights);
     // Stopped now so none completes (and disposes itself) before the frame.
     for (final f in gone) {
@@ -429,7 +438,7 @@ class _FullscreenVideoGift extends StatelessWidget {
         // fills the screen, a half-screen clip plays on the bottom half rising
         // up (AsUploadedVideo). No fixed 70% box, and no dark backdrop: the
         // mics are never darkened while gifts are thrown (client 25/11).
-        GiftPlayer(gift: gift, onComplete: onDone, onError: onDone, asUploaded: true),
+        GiftPlayer(gift: gift, onComplete: onDone, asUploaded: true),
         if (senderName.isNotEmpty || recipientName.isNotEmpty)
           Positioned(
             left: 16,
@@ -647,6 +656,7 @@ class _VipBannerState extends State<_VipBanner> with SingleTickerProviderStateMi
     _ctrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 5000),
+      animationBehavior: AnimationBehavior.preserve,
     )..forward();
   }
 

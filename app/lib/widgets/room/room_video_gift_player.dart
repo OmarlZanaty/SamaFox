@@ -1,5 +1,6 @@
 import 'room_sound_settings.dart';
 import '../../services/audio_route.dart';
+import '../../services/crash_reporter.dart';
 import '../../services/device_tier.dart';
 import 'dart:async';
 import 'dart:io';
@@ -9,6 +10,7 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../gifts/models/gift.dart';
+import '../app_network_image.dart';
 
 class VideoGiftPlayer extends StatefulWidget {
   const VideoGiftPlayer({
@@ -32,6 +34,16 @@ class VideoGiftPlayer extends StatefulWidget {
   /// Longest a clip is ever allowed to hold the screen, whatever it says its
   /// duration is — a corrupt header must not freeze the room forever.
   static const Duration maxPlayback = Duration(seconds: 60);
+
+  /// How long to wait for the whole file before streaming it instead (the
+  /// download carries on and the next send of this gift is local).
+  static const Duration downloadPatience = Duration(seconds: 6);
+
+  /// A decoder that has not started by now is not going to.
+  static const Duration startPatience = Duration(seconds: 15);
+
+  /// How long the still picture stands in for a clip that cannot play here.
+  static const Duration stillFallback = Duration(milliseconds: 2500);
 
   /// Gift players alive right now, for the memory breadcrumb.
   static int liveCount = 0;
@@ -86,6 +98,12 @@ class _VideoGiftPlayerState extends State<VideoGiftPlayer> with WidgetsBindingOb
   bool _usingFallback = false;
   bool get _hasFallback => (widget.gift.videoFallbackUrl ?? '').isNotEmpty;
 
+  /// Neither rendition plays on this phone: show the gift's picture instead.
+  bool _failed = false;
+
+  /// Bumped by every attempt, so an older one that wakes up late stops.
+  int _attempt = 0;
+
   RoomSoundSettings? _sounds;
 
   @override
@@ -120,16 +138,31 @@ class _VideoGiftPlayerState extends State<VideoGiftPlayer> with WidgetsBindingOb
   /// which gift; the user-visible behaviour (skip the clip, don't hang the
   /// room) is unchanged.
   void _reportFailure(String stage, Object? error) {
-    debugPrint(
-      '🎬 [VideoGiftPlayer] $stage failed for gift ${widget.gift.id} '
-      '(${widget.gift.animationUrl}): ${error ?? 'no detail'}',
-    );
+    final text = 'gift video $stage failed: gift=${widget.gift.id} '
+        'fallback=$_usingFallback url=${widget.gift.animationUrl} '
+        '${error ?? 'no detail'}';
+    debugPrint('🎬 [VideoGiftPlayer] $text');
+    CrashReporter.event('fx', text, level: 'warn');
     widget.onError?.call();
+  }
+
+  /// Nothing can be decoded here: a sent gift must still be SEEN.
+  void _showStill() {
+    if (_completed || !mounted) return;
+    _attempt++;
+    _hardTimer?.cancel();
+    _hardTimer = Timer(VideoGiftPlayer.stillFallback, _markComplete);
+    final old = _controller;
+    _controller = null;
+    old?.removeListener(_onTick);
+    old?.dispose();
+    setState(() => _failed = true);
   }
 
   /// Swap to the fallback rendition once; true if a retry was started.
   bool _retryWithFallback(String stage, Object? error) {
     if (_usingFallback || !_hasFallback || _completed) return false;
+    CrashReporter.event('fx', 'gift video $stage retrying baseline: gift=${widget.gift.id} $error', level: 'warn');
     debugPrint('🎬 [VideoGiftPlayer] $stage failed for ${widget.gift.id} (${widget.gift.animationUrl}): $error — retrying H.264 baseline');
     final old = _controller;
     _controller = null;
@@ -142,23 +175,35 @@ class _VideoGiftPlayerState extends State<VideoGiftPlayer> with WidgetsBindingOb
   }
 
   Future<void> _initialize() async {
+    final attempt = ++_attempt;
+    bool stale() => !mounted || attempt != _attempt || _completed;
     // Alpha clips keep the original: the baseline copy has no alpha channel.
     if (!_usingFallback && _hasFallback && (DeviceTier.lite || DeviceTier.ultraLite) && !widget.gift.videoHasAlpha) {
       _usingFallback = true;
     }
     final url = _usingFallback ? widget.gift.videoFallbackUrl : widget.gift.animationUrl;
     if (url == null || url.isEmpty) {
+      // Not from inside initState: _showStill calls setState.
+      await null;
+      if (stale()) return;
       _reportFailure('lookup', 'gift has no animationUrl');
-      _markComplete();
+      _showStill();
       return;
     }
     try {
       VideoPlayerController controller;
       try {
-        final cached = await DefaultCacheManager().getSingleFile(url);
+        final cached = await DefaultCacheManager()
+            .getSingleFile(url)
+            .timeout(VideoGiftPlayer.downloadPatience);
+        // Replaced by the next gift while downloading: opening a player now
+        // would leak a hardware decoder (nothing would ever dispose it), and
+        // after a few of those no clip plays on that phone.
+        if (stale()) return;
         controller = VideoPlayerController.file(File(cached.path),
             videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true));
       } catch (e) {
+        if (stale()) return;
         // Not a failure yet — the network player below is the real attempt.
         debugPrint('🎬 [VideoGiftPlayer] cache miss for $url, streaming: $e');
         controller = VideoPlayerController.networkUrl(
@@ -167,7 +212,8 @@ class _VideoGiftPlayerState extends State<VideoGiftPlayer> with WidgetsBindingOb
         );
       }
       _controller = controller;
-      await controller.initialize();
+      await controller.initialize().timeout(VideoGiftPlayer.startPatience);
+      if (stale()) return;
       controller.setLooping(false);
       // D1 — the clip's own audio track, at full volume. `mixWithOthers` is
       // what keeps this from hijacking the call: without it the platform gives
@@ -181,8 +227,8 @@ class _VideoGiftPlayerState extends State<VideoGiftPlayer> with WidgetsBindingOb
       // that decides.
       // SPEC52 #18 — silent while the user muted the room.
       await controller.setVolume(AudioRoute.instance.roomMuted.value || !(_sounds?.giftSoundsOn ?? false) || !widget.gift.hasSound ? 0.0 : AudioRoute.instance.effectiveVolume);
+      if (stale()) return;
       controller.addListener(_onTick);
-      if (!mounted) return;
       setState(() => _initialized = true);
 
       // Play for exactly as long as the FILE lasts (plus a small tail), so the
@@ -199,9 +245,10 @@ class _VideoGiftPlayerState extends State<VideoGiftPlayer> with WidgetsBindingOb
 
       await controller.play();
     } catch (e) {
+      if (stale()) return;
       if (_retryWithFallback('playback', e)) return;
       _reportFailure('playback', e);
-      _markComplete();
+      _showStill();
     }
   }
 
@@ -219,7 +266,7 @@ class _VideoGiftPlayerState extends State<VideoGiftPlayer> with WidgetsBindingOb
     if (c.value.hasError) {
       if (_retryWithFallback('decode', c.value.errorDescription)) return;
       _reportFailure('decode', c.value.errorDescription);
-      _markComplete();
+      _showStill();
       return;
     }
     if (c.value.position >= c.value.duration && c.value.duration > Duration.zero) {
@@ -259,6 +306,23 @@ class _VideoGiftPlayerState extends State<VideoGiftPlayer> with WidgetsBindingOb
   @override
   Widget build(BuildContext context) {
     final c = _controller;
+    if (_failed) {
+      return Center(
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0.3, end: 1),
+          duration: const Duration(milliseconds: 400),
+          curve: Curves.easeOutBack,
+          builder: (_, v, child) => Transform.scale(scale: v, child: child),
+          child: AppNetworkImage(
+            widget.gift.iconUrl,
+            width: 220,
+            height: 220,
+            fit: BoxFit.contain,
+            errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+          ),
+        ),
+      );
+    }
     if (c == null || !_initialized) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }

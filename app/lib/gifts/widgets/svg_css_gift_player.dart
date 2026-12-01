@@ -5,6 +5,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../models/gift.dart';
 import '../../widgets/app_network_image.dart';
+import '../../services/crash_reporter.dart';
 
 /// Renders an SVG_CSS gift via a transparent WebView.
 /// Hard rules per spec:
@@ -29,7 +30,10 @@ class SvgCssGiftPlayer extends StatefulWidget {
 }
 
 class _SvgCssGiftPlayerState extends State<SvgCssGiftPlayer> {
-  late final WebViewController _controller;
+  /// Null for a picture gift: no native WebView is built just to show an icon
+  /// (it used to be, once per flight, and a phone whose WebView failed to start
+  /// then drew nothing at all).
+  WebViewController? _controller;
   Timer? _hardTimer;
   Timer? _loadFallback;
   bool _completed = false;
@@ -38,10 +42,6 @@ class _SvgCssGiftPlayerState extends State<SvgCssGiftPlayer> {
   void initState() {
     super.initState();
     final html = widget.gift.animationHtml;
-    _controller = WebViewController()
-      ..setJavaScriptMode(JavaScriptMode.disabled)
-      ..setBackgroundColor(const Color(0x00000000));
-
     if (html == null || html.isEmpty) {
       // Schedule completion next frame to avoid setState during build.
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -49,7 +49,15 @@ class _SvgCssGiftPlayerState extends State<SvgCssGiftPlayer> {
         _markComplete();
       });
     } else {
-      _controller.loadHtmlString(html, baseUrl: 'about:blank');
+      try {
+        _controller = WebViewController()
+          ..setJavaScriptMode(JavaScriptMode.disabled)
+          ..setBackgroundColor(const Color(0x00000000))
+          ..loadHtmlString(html, baseUrl: 'about:blank');
+      } catch (e) {
+        // No usable WebView on this phone: the icon below stands in.
+        CrashReporter.event('fx', 'svg gift webview failed: gift=${widget.gift.id} $e', level: 'warn');
+      }
       _loadFallback = Timer(const Duration(milliseconds: 500), () {
         // visible content should be present by now; if not we still proceed.
       });
@@ -77,7 +85,8 @@ class _SvgCssGiftPlayerState extends State<SvgCssGiftPlayer> {
   @override
   Widget build(BuildContext context) {
     final html = widget.gift.animationHtml;
-    if (html == null || html.isEmpty) {
+    final controller = _controller;
+    if (html == null || html.isEmpty || controller == null) {
       return Center(
         child: AppNetworkImage(
           widget.gift.iconUrl,
@@ -87,7 +96,7 @@ class _SvgCssGiftPlayerState extends State<SvgCssGiftPlayer> {
     }
     return IgnorePointer(
       ignoring: true,
-      child: WebViewWidget(controller: _controller),
+      child: WebViewWidget(controller: controller),
     );
   }
 }

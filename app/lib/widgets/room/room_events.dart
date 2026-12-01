@@ -511,7 +511,11 @@ class _RocketFlight extends StatefulWidget {
 
 class _RocketFlightState extends State<_RocketFlight> with SingleTickerProviderStateMixin {
   late final AnimationController _c =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: _kRocketTotalMs))..forward();
+      AnimationController(
+          vsync: this,
+          duration: const Duration(milliseconds: _kRocketTotalMs),
+          animationBehavior: AnimationBehavior.preserve)
+        ..forward();
 
   @override
   void initState() {

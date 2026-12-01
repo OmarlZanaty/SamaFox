@@ -39,7 +39,8 @@ class _RoomGiftAnnouncementTextState extends State<RoomGiftAnnouncementText>
   @override
   void initState() {
     super.initState();
-    _ctrl = AnimationController(vsync: this, duration: _kSlide);
+    _ctrl = AnimationController(
+        vsync: this, duration: _kSlide, animationBehavior: AnimationBehavior.preserve);
     _sub = widget.socket.announcementStream.listen(_onAnnouncement);
   }
 

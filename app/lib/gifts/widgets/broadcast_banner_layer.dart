@@ -43,7 +43,10 @@ class _BroadcastBannerLayerState extends ConsumerState<BroadcastBannerLayer>
   @override
   void initState() {
     super.initState();
-    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 380));
+    _ctrl = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 380),
+        animationBehavior: AnimationBehavior.preserve);
     _sub = widget.socket.broadcastStream.listen(_enqueue);
   }
 

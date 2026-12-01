@@ -503,6 +503,7 @@ class _RoomScreenState extends ConsumerState<RoomScreen> with WidgetsBindingObse
     if (normalizedUrl.isEmpty) return;
     // SPEC52 #23 — entry effects off for this user: skip the entrance clip.
     if (!EffectsPrefs.instance.entryEffects.value) {
+      CrashReporter.breadcrumb('fx entry skipped: switched off on this phone');
       _isPlayingEffect = false;
       return;
     }
@@ -523,7 +524,11 @@ class _RoomScreenState extends ConsumerState<RoomScreen> with WidgetsBindingObse
     _seatVideoController = null;
     VideoPlayerController cachedController;
     try {
-      final cached = await DefaultCacheManager().getSingleFile(normalizedUrl);
+      // Too slow to wait for: stream it (the download carries on). Without a
+      // limit one stalled download blocked every later entrance.
+      final cached = await DefaultCacheManager()
+          .getSingleFile(normalizedUrl)
+          .timeout(const Duration(seconds: 6));
       cachedController = VideoPlayerController.file(cached);
     } catch (_) {
       cachedController = VideoPlayerController.networkUrl(Uri.parse(normalizedUrl));
@@ -535,8 +540,12 @@ class _RoomScreenState extends ConsumerState<RoomScreen> with WidgetsBindingObse
     _seatVideoController = cachedController;
 
     try {
-      await _seatVideoController!.initialize();
+      // A decoder that never answers used to leave `_isPlayingEffect` set, and
+      // no entrance played again until the room was re-entered.
+      await _seatVideoController!.initialize().timeout(const Duration(seconds: 15));
     } catch (e) {
+      CrashReporter.event('fx', 'entrance video failed: $normalizedUrl $e', level: 'warn');
+      if (!mounted) return;
       // Bad URL or network failure — release the stuck flag so the queue can continue.
       _isPlayingEffect = false;
       _seatVideoController?.dispose();
@@ -568,9 +577,24 @@ class _RoomScreenState extends ConsumerState<RoomScreen> with WidgetsBindingObse
       return;
     }
 
-    controller.play();
+    try {
+      await controller.play().timeout(const Duration(seconds: 5));
+    } catch (e) {
+      CrashReporter.event('fx', 'entrance video play failed: $normalizedUrl $e', level: 'warn');
+    }
 
-    await Future.delayed(controller.value.duration);
+    // Some decoders report no duration; do not blink the clip away.
+    final length = controller.value.duration;
+    await Future.delayed(length <= Duration.zero
+        ? const Duration(seconds: 5)
+        : length > const Duration(seconds: 60)
+            ? const Duration(seconds: 60)
+            : length);
+    if (controller.value.hasError) {
+      CrashReporter.event('fx',
+          'entrance video decode failed: $normalizedUrl ${controller.value.errorDescription}',
+          level: 'warn');
+    }
 
     if (!mounted) return;
 
@@ -3458,9 +3482,10 @@ class _RoomScreenState extends ConsumerState<RoomScreen> with WidgetsBindingObse
         // arriving exactly while the room is loading. On a 2–4 GB phone only
         // the user's OWN entrance plays; the others still get the banner.
         // Under 3 GB not even that one (10/10).
-        if (DeviceTier.ultraLite) return;
-        if (DeviceTier.lite &&
-            event['userId']?.toString() != _myUserId?.toString()) {
+        if (DeviceTier.ultraLite ||
+            (DeviceTier.lite &&
+                event['userId']?.toString() != _myUserId?.toString())) {
+          CrashReporter.breadcrumb('fx entry skipped: ${DeviceTier.summary}');
           return;
         }
         _seatEffectQueue.add(videoUrl);

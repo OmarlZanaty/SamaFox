@@ -57,6 +57,7 @@ class _EntranceBannerLayerState extends ConsumerState<EntranceBannerLayer>
     _ctrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 3500),
+      animationBehavior: AnimationBehavior.preserve,
     );
     _offset = TweenSequence<Offset>([
       TweenSequenceItem(

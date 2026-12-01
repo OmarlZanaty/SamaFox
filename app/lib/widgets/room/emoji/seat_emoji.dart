@@ -28,7 +28,8 @@ class _SeatEmojiState extends State<SeatEmoji> with SingleTickerProviderStateMix
   @override
   void initState() {
     super.initState();
-    _c = AnimationController(vsync: this, duration: SeatEmoji.duration)
+    _c = AnimationController(
+        vsync: this, duration: SeatEmoji.duration, animationBehavior: AnimationBehavior.preserve)
       ..addStatusListener((s) {
         if (s == AnimationStatus.completed && mounted) setState(() => _event = null);
       });
