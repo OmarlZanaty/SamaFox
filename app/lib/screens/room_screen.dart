@@ -1,5 +1,4 @@
 import '../widgets/room/room_role_chip.dart';
-import '../widgets/room/room_top_supporters.dart';
 import '../widgets/room/mic_queue_panel.dart';
 import '../l10n/tr.dart';
 import 'dart:async';
@@ -54,6 +53,7 @@ import '../utils/result.dart' show Result;
 import '../utils/storage_service.dart';
 import '../widgets/room/_FloatingChatOverlay.dart';
 import '../widgets/room/room_gift_announcement_text.dart';
+import '../widgets/room/room_supporters_slot.dart';
 import '../gifts/widgets/lucky_win_banner.dart';
 import '../gifts/widgets/broadcast_banner_layer.dart';
 import '../widgets/room/entrance_banner_layer.dart';
@@ -5092,7 +5092,6 @@ class _RoomScreenState extends ConsumerState<RoomScreen> with WidgetsBindingObse
                       // SPEC52 #14 — name + ID on a glass plate, with the width
                       // the speaker / keep buttons used to take.
                       Expanded(
-                        flex: 3,
                         child: SizedBox(
                           width: double.infinity,
                           child: RoomHeaderGlass(
@@ -5107,28 +5106,14 @@ class _RoomScreenState extends ConsumerState<RoomScreen> with WidgetsBindingObse
                       ),
 
                       // 2026-10-18 — "ده شكل الغرف فى بعض التليفونات": name gone, ID vertical on narrow phones.
-                      Flexible(
-                        flex: 5,
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.55),
                         child: FittedBox(
                           fit: BoxFit.scaleDown,
                           alignment: AlignmentDirectional.centerEnd,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              // Client 21/11 (22:19): the two top supporters go in
-                              // the empty header space beside the close button;
-                              // the room card stays next to the room picture and
-                              // the mics move up into the row they used to take.
-                              if (state.topSupporters.isNotEmpty) ...[
-                                RoomTopSupporters(
-                                  key: const ValueKey('room-top-supporters'),
-                                  scale: 0.8,
-                                  items: state.topSupporters,
-                                  onTap: (user) => showUserProfileCard(
-                                    userId: user.userId, username: user.name, avatarUrl: user.avatar),
-                                ),
-                                const SizedBox(width: 4),
-                              ],
                               Material(
                                 color: Colors.transparent,
                                 child: InkWell(
@@ -5236,8 +5221,16 @@ class _RoomScreenState extends ConsumerState<RoomScreen> with WidgetsBindingObse
                   },
                 ),
 
-                // SPEC52 #39 — real game wins of people in this room.
-                RoomGameWinStrip(key: const ValueKey('room-win-strip'), roomId: widget.roomId),
+                // Top two supporters under the close button; the passing
+                // game-win bar (SPEC52 #39) runs over them.
+                RoomSupportersSlot(
+                  key: const ValueKey('room-supporters-slot'),
+                  supporters: state.topSupporters,
+                  onTapSupporter: (user) => showUserProfileCard(
+                    userId: user.userId, username: user.name, avatarUrl: user.avatar),
+                  winStrip: RoomGameWinStrip(
+                    key: const ValueKey('room-win-strip'), roomId: widget.roomId),
+                ),
                 // SPEC52 #29 — A VS B, scores, countdown while a PK runs.
                 ValueListenableBuilder<Set<String>>(
                   valueListenable: LiveKitVoiceEngine().activeSpeakerIdentities,
