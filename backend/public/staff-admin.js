@@ -77,7 +77,7 @@
       <label>يتبع <select id="staffStaffParent" class="form-select" required><option value="">اختر المدير</option></select></label>
       <label>المدة بالأيام <input id="staffStaffDays" class="form-input form-input--sm" type="number" min="1" max="365" step="1" value="30" required></label>
       <button class="btn btn-primary" type="submit" disabled>تعيين</button></form>`) + `</div>`
-      + card("الإداريون", `<form id="staffFilters" class="form-row"><label>الدور <select id="staffRoleFilter" class="form-select">${options(roles, "كل الأدوار")}</select></label>
+      + card("الإداريون", `<form id="staffFilters" class="form-row"><label>بحث <input id="staffSearch" class="form-input" type="search" placeholder="الاسم أو الـ ID" autocomplete="off"></label><label>الدور <select id="staffRoleFilter" class="form-select">${options(roles, "كل الأدوار")}</select></label>
       <label>الحالة <select id="staffStatusFilter" class="form-select">${options({ ACTIVE: "نشط", EXPIRED: "منتهي", REVOKED: "ملغى" }, "كل الحالات")}</select></label><button class="btn btn-outline">تطبيق</button></form><div id="staffMembers"></div>`)
       + '<div id="staffActionBox" hidden></div><div id="staffFile" hidden tabindex="-1"></div>'
       + card("قائمة المنتجات المسموح بها", '<p class="settings-hint">منتجات المنح المؤقتة: الإطارات والدخوليات وفقاعات الدردشة.</p><div id="staffPool"></div>')
@@ -99,8 +99,9 @@
   }
   function loadMembers() {
     return loadPanel("staffMembers", async () => {
-      const rows = await api("");
-      return () => { state.members = rows; renderMembers(); renderParents(); };
+      const qs = new URLSearchParams(); if (value("staffRoleFilter")) qs.set("role", value("staffRoleFilter")); if (value("staffStatusFilter")) qs.set("status", value("staffStatusFilter")); if (value("staffSearch")) qs.set("q", value("staffSearch"));
+      const rows = await api(qs.toString() ? "?" + qs : "");
+      return () => { state.members = rows; if (!qs.toString()) state.all = rows; renderMembers(); renderParents(); };
     });
   }
   // Who the new Super Admin / Admin may report to: live Managers, and for an
@@ -110,7 +111,7 @@
     const role = value("staffStaffRole");
     const previous = select.value;
     const allowed = role === "ADMIN" ? ["MANAGER", "SUPER_ADMIN"] : ["MANAGER"];
-    const parents = state.members.filter(m => allowed.includes(m.role) && effectiveStatus(m) === "ACTIVE");
+    const parents = (state.all || state.members).filter(m => allowed.includes(m.role) && effectiveStatus(m) === "ACTIVE");
     select.innerHTML = `<option value="">اختر المدير</option>` + parents.map(m => `<option value="${esc(m.userId)}">${esc(roles[m.role])} · ${esc(m.user?.name || "—")} · ${esc(m.user?.displayId ?? m.userId)}</option>`).join("");
     if (parents.some(m => String(m.userId) === previous)) select.value = previous;
   }
@@ -253,7 +254,7 @@
     showToast("تم الحفظ بنجاح");
   }
   async function submit(form) {
-    if (form.id === "staffFilters") return renderMembers();
+    if (form.id === "staffFilters") return loadMembers();
     if (form.id === "staffAuditFilters") return loadAudit(1);
     if (form.id === "staffAppoint") {
       const id = Number(value("staffUserId"));
