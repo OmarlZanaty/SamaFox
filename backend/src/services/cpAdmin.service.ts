@@ -477,7 +477,15 @@ export async function adminLinkPair(
     );
     return { pair, cancelledRequests: cancelled.count };
   };
-  const out = typeof db.$transaction === 'function' ? await db.$transaction(run) : await run(db);
+  let out: Awaited<ReturnType<typeof run>>;
+  try {
+    out = typeof db.$transaction === 'function' ? await db.$transaction(run) : await run(db);
+  } catch (e: any) {
+    // Two links racing (double click, or an accept committing the same pair
+    // meanwhile): the unique (userAId, userBId) index stops the second one.
+    if (e?.code === 'P2002') throw new CpError('PAIR_EXISTS', 'المستخدمان مرتبطان CP بالفعل', 409);
+    throw e;
+  }
   const flags = await db.user.findMany({ where: { id: { in: [lo.id, hi.id] } }, select: { id: true, cpLocked: true } });
   const warnings = flags.filter((u: any) => u.cpLocked).map((u: any) => `CP مقفول على المستخدم ${u.id === a.id ? a.displayId : b.displayId}`);
   return { ...out, users: [lo, hi], warnings };

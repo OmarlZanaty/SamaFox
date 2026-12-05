@@ -405,7 +405,7 @@ r.get('/cp-economy/custom-fee/:user', async (req, res) => {
       partners: pairs.map((p: any) => ({
         pairId: p.id,
         partner: p.userAId === u.id ? p.userB : p.userA,
-        since: p.createdAt,
+        since: p.startedAt ?? p.createdAt,
         cpValue: p.cpValue,
         level: computeCpLevel({ cpValue: p.cpValue, createdAt: p.createdAt, startedAt: p.startedAt, levelOverride: p.levelOverride }, cfg).level,
       })),
