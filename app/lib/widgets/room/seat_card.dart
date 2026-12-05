@@ -46,6 +46,14 @@ class SeatCard extends StatelessWidget {
 
   bool get _isOccupied => seat.userId != null;
 
+  /// The occupant is demonstrably connected, whatever the last seat snapshot
+  /// says: his voice is on the air, or he is this phone's user and the socket
+  /// is up.
+  bool _evidentlyLive(Set<String> speakers) =>
+      seat.isSpeaking ||
+      speakers.contains(seat.userId?.toString()) ||
+      (isMine && SocketService().isConnected);
+
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<Set<String>>(
     valueListenable: LiveKitVoiceEngine().activeSpeakerIdentities,
@@ -108,8 +116,11 @@ class SeatCard extends StatelessWidget {
                     IgnorePointer(child: _SpeakingRing(size: outerSize)),
 
                   // SPEC52 #5 — the occupant lost connection: the mic is kept
-                  // for him (up to 5 min); dim it and show "reconnecting".
-                  if (_isOccupied && seat.isHeld)
+                  // for him; dim it and show "reconnecting". Never on someone
+                  // who is evidently here — talking right now, or this phone's
+                  // own user while its socket is up (2026-12-05: a stale
+                  // "held" sat on a user who was speaking on the mic).
+                  if (_isOccupied && seat.isHeld && !_evidentlyLive(speakers))
                     IgnorePointer(
                       child: Container(
                         width: innerAvatar,

@@ -43,6 +43,7 @@ class SocketService {
   /// never fires `onReconnect` — and listeners have to resync.
   bool _hasEverConnected = false;
   DateTime? _lastReconnectBroadcast;
+  Object? _lastReconnectSocket;
 
   final _dmConversationController = StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get dmConversationStream => _dmConversationController.stream;
@@ -445,11 +446,20 @@ class SocketService {
 
   /// Tell listeners the transport came back. Collapses the burst that arrives
   /// when socket.io fires `reconnect` and `connect` back to back.
+  ///
+  /// Only for the SAME socket. A socket rebuilt twice within 2 s (two token
+  /// refreshes back to back) used to lose its re-join: the first new socket
+  /// was closed before the server finished its join_room, the second one's
+  /// broadcast was swallowed here, so the live socket never re-joined the
+  /// room — the server dropped its heartbeats and showed the user's mic as
+  /// "lost connection" while he was talking (2026-12-05).
   void _broadcastReconnect() {
     final now = DateTime.now();
     final last = _lastReconnectBroadcast;
-    if (last != null && now.difference(last) < const Duration(seconds: 2)) return;
+    final sameSocket = identical(_lastReconnectSocket, _socket);
+    if (sameSocket && last != null && now.difference(last) < const Duration(seconds: 2)) return;
     _lastReconnectBroadcast = now;
+    _lastReconnectSocket = _socket;
     _reconnectController.add(null);
   }
 
