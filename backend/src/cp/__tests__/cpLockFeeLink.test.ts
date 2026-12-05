@@ -120,10 +120,16 @@ describe('القفل الحقيقي لـ CP', () => {
 
   test('locked recipient cannot accept; nobody can accept one a locked user sent', async () => {
     await adminSetCpLock(B, true, ctx, db);
+    // Locking cancels open invitations either way (free) ...
+    assert.equal(db.rows('cpRequest')[0]!.status, 'cancelled');
+    // ... and the accept guard still holds for one that is pending anyway.
+    await db.cpRequest.update({ where: { id: 1 }, data: { status: 'pending' } });
     await assert.rejects(acceptLike(1, B), (e: any) => e.message === 'CP مقفول على حسابك');
     assert.equal(db.rows('cpRequest')[0]!.status, 'pending');
     await adminSetCpLock(B, false, ctx, db);
     await adminSetCpLock(A, true, ctx, db);
+    assert.equal(db.rows('cpRequest')[0]!.status, 'cancelled');
+    await db.cpRequest.update({ where: { id: 1 }, data: { status: 'pending' } });
     await assert.rejects(acceptLike(1, B), (e: any) => e.message === 'المستخدم ده مقفول عنده CP');
     assert.equal(db.rows('cpRequest')[0]!.status, 'pending');
   });

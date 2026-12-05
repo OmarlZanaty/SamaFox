@@ -409,6 +409,15 @@ export async function adminSetCpLock(targetUserId: number, locked: boolean, ctx:
       ? { cpLocked: true, cpLockedAt: new Date(), cpLockedById: ctx.adminId }
       : { cpLocked: false, cpLockedAt: null, cpLockedById: null },
   });
+  // Locked = no CP sent or received. Invitations already open either way are
+  // cancelled (free: invitations are only charged when answered), so nobody
+  // can reject one later and charge the locked sender 30%.
+  const cancelled = locked
+    ? await db.cpRequest.updateMany({
+        where: { status: 'pending', OR: [{ senderId: targetUserId }, { recipientId: targetUserId }] },
+        data: { status: 'cancelled', resolvedAt: new Date() },
+      })
+    : { count: 0 };
   await recordAdminAudit(
     {
       adminId: ctx.adminId,
@@ -417,12 +426,12 @@ export async function adminSetCpLock(targetUserId: number, locked: boolean, ctx:
       targetType: 'user',
       targetId: targetUserId,
       before: { cpLocked: !!before.cpLocked },
-      after: { cpLocked: locked },
+      after: { cpLocked: locked, cancelledRequests: cancelled.count },
       ip: ctx.ip,
     },
     db,
   );
-  return { cpLocked: locked };
+  return { cpLocked: locked, cancelledRequests: cancelled.count };
 }
 
 /**
