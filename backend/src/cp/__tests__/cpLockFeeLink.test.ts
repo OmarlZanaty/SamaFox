@@ -163,6 +163,22 @@ describe('ربط اتنين CP من الداشبورد', () => {
     assert.equal(db.rows('cpPair').length, 1);
   });
 
+  test('a racing second link (unique index, P2002) is 409 PAIR_EXISTS, not a 500', async () => {
+    await adminLinkPair({ userA: 100010, userB: 100011, by: 'displayId' }, ctx, db);
+    // The other link's pair committed after this one's existence check.
+    const realFind = db.cpPair.findUnique.bind(db.cpPair);
+    db.cpPair.findUnique = async () => null;
+    try {
+      await assert.rejects(
+        adminLinkPair({ userA: 100011, userB: 100010, by: 'displayId' }, ctx, db),
+        (e: any) => e instanceof CpError && e.code === 'PAIR_EXISTS' && e.status === 409,
+      );
+    } finally {
+      db.cpPair.findUnique = realFind;
+    }
+    assert.equal(db.rows('cpPair').length, 1);
+  });
+
   test('ignores the lock but warns', async () => {
     await adminSetCpLock(C, true, ctx, db);
     const out = await adminLinkPair({ userA: 100010, userB: 100012, by: 'displayId' }, ctx, db);
