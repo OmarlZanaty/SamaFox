@@ -493,7 +493,7 @@ async function action(c: Context, op: Operation, body: Body, params: Body, query
     const matchIds = search ? (await c.db.user.findMany({ where: { OR: [{ name: { contains: search, mode: 'insensitive' } }, ...(num != null ? [{ displayId: num }, { id: num }] : [])] }, select: { id: true }, take: 500 })).map(u => u.id) : null;
     const rows = await c.db.staffRole.findMany({ where: { role, ...(matchIds ? { userId: { in: matchIds } } : {}),
       ...(status === 'ACTIVE' ? { status, expiresAt: { gt: c.now } } : status === 'EXPIRED' ? { OR: [{ status }, { status: 'ACTIVE', expiresAt: { lte: c.now } }] } : status ? { status } : {}),
-      ...(!c.dashboard ? { userId: { in: c.access.ids.filter(id => id !== c.userId) } } : {}) }, orderBy: { id: 'desc' }, ...(c.dashboard ? { take: 1000 } : pageWindow(query)) });
+      ...(!c.dashboard ? { userId: { in: c.access.ids.filter(id => id !== c.userId) } } : {}) }, orderBy: { id: 'desc' }, ...(c.dashboard ? { skip: 0, take: 1000 } : pageWindow(query)) });
     const ids = [...new Set(rows.flatMap(r => [r.userId, r.parentUserId, r.assignedById]).filter((id): id is number => id != null))];
     const users = await c.db.user.findMany({ where: { id: { in: ids } }, select: userSelect });
     return rows.map(r => ({ ...r, status: r.status === 'ACTIVE' && r.expiresAt <= c.now ? 'EXPIRED' : r.status,
