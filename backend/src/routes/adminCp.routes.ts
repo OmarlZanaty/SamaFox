@@ -5,9 +5,12 @@ import multer from 'multer';
 import { requestIp } from '../services/adminAudit.service';
 import { requireOwnerPermission } from '../services/ownerPermissions.service';
 import { CpError } from '../services/cpUnlock.service';
+import { createNotification } from '../services/notification.service';
 import {
   adminDeletePair,
+  adminLinkPair,
   adminLockCp,
+  adminSetCpLock,
   adminSetFeatured,
   adminUnlockCp,
   adminUpdatePair,
@@ -44,6 +47,8 @@ import { buildPosterUrl, publicBaseUrl } from '../controllers/adminProduct.contr
  *   /admin-dashboard/cp/grants/:userId         DELETE        revoke
  *   /admin-dashboard/cp/users/:id              GET           one user's CP data (id = displayId or row id)
  *   /admin-dashboard/cp/users/:id/unlock       POST | DELETE open / close CP for him
+ *   /admin-dashboard/cp/users/:id/lock         POST | DELETE real CP lock (users.cpLocked)
+ *   /admin-dashboard/cp/pairs                  POST          link two users as CP { userA, userB, by, days? }
  *   /admin-dashboard/cp/users/:id/featured     PATCH         "مستخدم CP الظاهر"
  *   /admin-dashboard/cp/pairs/:pairId          PATCH | DELETE cpValue / levelOverride / dissolve
  *   /admin-dashboard/cp/gifts                  GET           gifts in the cp list
@@ -101,6 +106,7 @@ adminCpRouter.patch('/policy', async (req, res) => {
         {
           unlockMode: b.unlockMode,
           unlockFeeCoins: b.unlockFeeCoins,
+          acceptFeeCoins: b.acceptFeeCoins,
           levelStepCoins: b.levelStepCoins,
           levelMax: b.levelMax,
           levelNames: b.levelNames,
@@ -171,6 +177,47 @@ adminCpRouter.delete('/users/:id/unlock', async (req, res) => {
   }
 });
 
+// Real CP lock (users.cpLocked): blocks new CP requests from / to / accepted by him.
+adminCpRouter.post('/users/:id/lock', async (req, res) => {
+  try {
+    const user = await userFromParam(req);
+    return res.json({ success: true, data: { user, ...(await adminSetCpLock(user.id, true, ctxOf(req))) } });
+  } catch (e) {
+    return fail(res, e);
+  }
+});
+
+adminCpRouter.delete('/users/:id/lock', async (req, res) => {
+  try {
+    const user = await userFromParam(req);
+    return res.json({ success: true, data: { user, ...(await adminSetCpLock(user.id, false, ctxOf(req))) } });
+  } catch (e) {
+    return fail(res, e);
+  }
+});
+
+// body: { userA, userB, by?: 'displayId' | 'id', days? }
+adminCpRouter.post('/pairs', async (req, res) => {
+  try {
+    const b = req.body ?? {};
+    const result = await adminLinkPair({ userA: b.userA, userB: b.userB, by: b.by === 'id' ? 'id' : 'displayId', days: b.days }, ctxOf(req));
+    // Same notification the accept path sends, to both sides.
+    for (const [uid, other] of [[result.users[0].id, result.users[1]], [result.users[1].id, result.users[0]]] as const) {
+      createNotification({
+        userId: uid,
+        actorId: other.id,
+        type: 'cp_accepted',
+        title: 'تم ربط الـ CP 💞',
+        body: `تم ربطك CP مع ${other.name ?? 'المستخدم'}`,
+        data: { pairId: result.pair.id, partnerId: other.id },
+      }).catch((e: unknown) => console.warn('[admin-cp] link notification failed:', e));
+    }
+    return res.json({ success: true, data: { pair: result.pair, cancelledRequests: result.cancelledRequests, warnings: result.warnings } });
+  } catch (e) {
+    return fail(res, e);
+  }
+});
+
 // body: { partnerId: number | null }  (partnerId = the partner's ROW id, as listed by GET /users/:id)
 adminCpRouter.patch('/users/:id/featured', async (req, res) => {
   try {
@@ -192,6 +239,7 @@ adminCpRouter.patch('/pairs/:pairId', async (req, res) => {
     if (!Number.isFinite(pairId) || pairId <= 0) return res.status(400).json({ success: false, message: 'pairId غير صالح' });
     const b = req.body ?? {};
     const patch: any = {};
+    if (b.days !== undefined) patch.days = b.days;
     if (b.cpValue !== undefined) patch.cpValue = b.cpValue;
     if (b.levelOverride !== undefined) patch.levelOverride = b.levelOverride === '' ? null : b.levelOverride;
     return res.json({ success: true, data: await adminUpdatePair(pairId, patch, ctxOf(req)) });

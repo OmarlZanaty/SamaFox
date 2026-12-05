@@ -890,6 +890,10 @@
           <input id="cpPolicyFee" type="number" min="0" class="form-input" placeholder="0" />
         </div>
         <div class="form-row">
+          <label class="settings-hint" style="min-width:220px">رسوم قبول CP (كوينز) — 0 = مجاني</label>
+          <input id="cpPolicyAcceptFee" type="number" min="0" class="form-input" placeholder="0" />
+        </div>
+        <div class="form-row">
           <label class="settings-hint" style="min-width:220px">قيمة رفع مستوى CP (كوينز لكل مستوى)</label>
           <input id="cpPolicyStep" type="number" min="0" class="form-input" placeholder="0 = المستوى بعدد الأيام (السلّم الحالي)" />
         </div>
@@ -950,7 +954,7 @@
           </div>
           <div class="table-wrap" style="margin-top:10px">
             <table id="cpPairsTable">
-              <thead><tr><th>الشريك</th><th>منذ</th><th>المستوى</th><th>قيمة CP</th><th>تثبيت المستوى</th><th>الظاهر</th><th>إجراءات</th></tr></thead>
+              <thead><tr><th>الشريك</th><th>منذ</th><th>الأيام</th><th>المستوى</th><th>قيمة CP</th><th>تثبيت المستوى</th><th>الظاهر</th><th>إجراءات</th></tr></thead>
               <tbody></tbody>
             </table>
           </div>
@@ -962,6 +966,18 @@
               <tbody></tbody>
             </table>
           </div>
+        </div>
+      </div>
+
+      <!-- 3b. Link two users as CP -->
+      <div class="form-card">
+        <div class="form-card-title">ربط اتنين CP</div>
+        <p class="settings-hint" style="margin:0 0 12px">بيعمل ارتباط CP مباشرة بين مستخدمين من غير خصم كوينز ومن غير هدية، وبيلغي أي دعوة معلّقة بينهم. قفل CP مش بيمنع الربط من هنا.</p>
+        <div class="form-row">
+          <input id="cpLinkA" class="form-input form-input--sm" placeholder="رقم الشخص الأول (Display ID)" />
+          <input id="cpLinkB" class="form-input form-input--sm" placeholder="رقم الشخص التاني (Display ID)" />
+          <input id="cpLinkDays" type="number" min="0" class="form-input form-input--sm" placeholder="عدد الأيام (اختياري)" />
+          <button class="btn btn-primary" onclick="cpAdminLink()">ربط</button>
         </div>
       </div>
 
@@ -2430,7 +2446,7 @@
   <div id="uploadBarLabel" style="margin-bottom:6px">جارٍ الرفع…</div>
   <div style="height:6px;background:rgba(255,255,255,.15);border-radius:3px;overflow:hidden"><div id="uploadBarFill" style="height:100%;width:0;background:#FFB300;transition:width .2s"></div></div>
 </div>
-<script src="app.js?v=20261121-seats"></script>
+<script src="app.js?v=20261205"></script>
 <script src="economy-admin.js?v=20261021-fruitwheel-bonus"></script>
 <script src="staff-admin.js?v=20261203"></script>
 <script src="spec52-admin.js?v=20261020"></script>

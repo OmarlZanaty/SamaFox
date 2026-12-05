@@ -86,12 +86,12 @@ export async function cpSeatLinks(seats: Map<number, number>): Promise<CpSeatLin
     const [pairs, cfg] = await Promise.all([
       db.cpPair.findMany({
         where: { userAId: { in: ids }, userBId: { in: ids } },
-        select: { userAId: true, userBId: true, cpValue: true, createdAt: true, levelOverride: true },
+        select: { userAId: true, userBId: true, cpValue: true, createdAt: true, startedAt: true, levelOverride: true },
       }),
       readCpSettings(db),
     ]);
     links = pairs.map((p: any) => {
-      const lvl = computeCpLevel({ cpValue: p.cpValue, createdAt: p.createdAt, levelOverride: p.levelOverride }, cfg);
+      const lvl = computeCpLevel({ cpValue: p.cpValue, createdAt: p.createdAt, startedAt: p.startedAt, levelOverride: p.levelOverride }, cfg);
       // The level table can name its own effect; otherwise the highest-priority
       // enabled effect whose required level is met.
       const named = lvl.effectKey ? effects.find((e) => e.effectKey === lvl.effectKey && lvl.level >= e.requiredLevel) : undefined;

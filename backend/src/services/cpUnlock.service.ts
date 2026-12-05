@@ -41,6 +41,7 @@ export type CpUnlockMode = 'free' | 'fee';
 export const CP_UNLOCK_SETTING_DEFAULTS: Record<string, string> = {
   cp_unlock_mode: 'free', // free | fee — free == exactly what existed before
   cp_unlock_fee_coins: '0',
+  cp_accept_fee_coins: '0', // fee the RECIPIENT pays to accept a CP request; 0 = free
   cp_level_step_coins: '0', // 0 = legacy days-based ladder
   cp_level_max: '5',
   cp_level_names: '', // JSON array or "a,b,c"; empty = built-in Arabic names
@@ -58,6 +59,8 @@ export interface CpLevelRow {
 export interface CpUnlockSettings {
   unlockMode: CpUnlockMode;
   unlockFeeCoins: number;
+  /** Coins the recipient pays (burned) to accept a CP request; 0 = free. */
+  acceptFeeCoins?: number;
   levelStepCoins: number;
   levelMax: number;
   levelNames: string[];
@@ -101,6 +104,7 @@ export async function readCpSettings(db: any = prisma): Promise<CpUnlockSettings
   return {
     unlockMode: mode,
     unlockFeeCoins: clampInt(merged.cp_unlock_fee_coins, 0, 2_000_000_000, 0),
+    acceptFeeCoins: clampInt(merged.cp_accept_fee_coins, 0, 2_000_000_000, 0),
     levelStepCoins: clampInt(merged.cp_level_step_coins, 0, 2_000_000_000, 0),
     levelMax: clampInt(merged.cp_level_max, 1, 999, 5),
     levelNames: parseLevelNames(merged.cp_level_names),
@@ -134,6 +138,8 @@ export async function readCpLevelTable(db: any = prisma): Promise<CpLevelRow[]> 
 export interface CpLevelInput {
   cpValue: number;
   createdAt: Date | string;
+  /** Relationship start set by an admin; wins over createdAt. */
+  startedAt?: Date | string | null;
   levelOverride?: number | null;
 }
 
@@ -165,7 +171,7 @@ export function daysSince(d: Date | string, now = Date.now()): number {
  *   otherwise            → the days ladder the app has always used
  */
 export function computeCpLevel(pair: CpLevelInput, cfg: CpUnlockSettings, now = Date.now()): CpLevelResult {
-  const days = daysSince(pair.createdAt, now);
+  const days = daysSince(pair.startedAt ?? pair.createdAt, now);
   const cpValue = Math.max(0, Math.floor(Number(pair.cpValue) || 0));
   const max = Math.max(1, cfg.levelMax);
   const nameFor = (lvl: number) => cfg.levelNames[Math.min(cfg.levelNames.length, lvl) - 1] ?? `LV.${lvl}`;
@@ -383,4 +389,41 @@ export async function assertCpUnlocked(userId: number, db: any = prisma): Promis
     shortfall: status.shortfall,
     policySource: status.policySource,
   });
+}
+
+/**
+ * Real CP lock (2026-12-05). A locked account can't send, receive or accept a
+ * new CP request; existing pairs and gifts between partners are unaffected.
+ */
+export async function assertNotCpLocked(userId: number, who: 'self' | 'other', db: any = prisma): Promise<void> {
+  const u = await db.user.findUnique({ where: { id: userId }, select: { cpLocked: true } });
+  if (u?.cpLocked) {
+    throw new CpError(
+      who === 'self' ? 'CP_ACCOUNT_LOCKED' : 'CP_TARGET_LOCKED',
+      who === 'self' ? 'CP مقفول على حسابك' : 'المستخدم ده مقفول عنده CP',
+      403,
+    );
+  }
+}
+
+/**
+ * رسوم قبول CP: charged to the RECIPIENT (burned) inside the caller's
+ * transaction `db`. Guarded decrement, so a balance can never go negative; on
+ * failure it throws and the caller's transaction (which also holds the accept
+ * claim) rolls back, leaving the request pending. Returns the fee taken.
+ */
+export async function chargeCpAcceptFee(recipientId: number, db: any = prisma): Promise<number> {
+  const fee = (await readCpSettings(db)).acceptFeeCoins ?? 0;
+  if (fee <= 0) return 0;
+  const dec = await db.user.updateMany({
+    where: { id: recipientId, coinsBalance: { gte: fee } },
+    data: { coinsBalance: { decrement: fee } },
+  });
+  if (!dec.count) {
+    throw new CpError('CP_ACCEPT_FEE_INSUFFICIENT', `رصيدك مش كفاية لرسوم قبول CP (${fee} كوينز)`, 402, { feeCoins: fee });
+  }
+  await db.transaction.create({
+    data: { userId: recipientId, type: 'CP_ACCEPT_FEE', amountCoins: -fee, status: 'completed' },
+  });
+  return fee;
 }

@@ -153,6 +153,11 @@ model User {
   // other people's pages. null = newest pair. Plain scalar on purpose: a
   // partner that is no longer paired is simply ignored on read.
   cpFeaturedPartnerId Int?
+  // Real CP lock (2026-12-05): a locked user can neither send, receive nor
+  // accept a new CP request. Existing pairs are untouched.
+  cpLocked            Boolean   @default(false)
+  cpLockedAt          DateTime?
+  cpLockedById        Int?
   cpUnlock            CpUnlock?
   cpUnlockGrant       CpUnlockGrant?
 
@@ -1804,6 +1809,8 @@ model CpPair {
   cpCoins        BigInt    @default(0)
   lastLevel      Int       @default(0)
   levelReachedAt DateTime?
+  // Relationship start set from the dashboard ("أيام العلاقة"); null = createdAt.
+  startedAt      DateTime?
 
   @@unique([userAId, userBId])
   @@index([cpValue(sort: Desc), cpCoins(sort: Desc)], map: "cp_pairs_rank_idx")

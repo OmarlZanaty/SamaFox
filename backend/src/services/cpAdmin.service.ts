@@ -4,10 +4,11 @@ import {
   CP_UNLOCK_SETTING_DEFAULTS,
   CpError,
   computeCpLevel,
+  daysSince,
   readCpSettings,
   resolveCpUnlockPolicy,
 } from './cpUnlock.service';
-import { reassignFeaturedAfterRemoval } from './cpGift.service';
+import { pinFeaturedIfUnset, reassignFeaturedAfterRemoval } from './cpGift.service';
 
 /**
  * إدارة نظام CP والخلفيات — the business logic behind the dashboard panel.
@@ -57,6 +58,7 @@ export async function getCpPolicy(db: any = prisma) {
   return {
     unlockMode: s.unlockMode,
     unlockFeeCoins: s.unlockFeeCoins,
+    acceptFeeCoins: s.acceptFeeCoins,
     levelStepCoins: s.levelStepCoins,
     levelMax: s.levelMax,
     levelNames: s.levelNames,
@@ -66,6 +68,7 @@ export async function getCpPolicy(db: any = prisma) {
 export interface CpPolicyPatch {
   unlockMode?: 'free' | 'fee';
   unlockFeeCoins?: number;
+  acceptFeeCoins?: number;
   levelStepCoins?: number;
   levelMax?: number;
   levelNames?: string[] | string;
@@ -85,6 +88,7 @@ export async function updateCpPolicy(patch: CpPolicyPatch, ctx: AdminCtx, db: an
     writes.push({ key, value: String(n) });
   };
   intField(patch.unlockFeeCoins, 'cp_unlock_fee_coins', 0, 'رسوم فتح CP');
+  intField(patch.acceptFeeCoins, 'cp_accept_fee_coins', 0, 'رسوم قبول CP');
   intField(patch.levelStepCoins, 'cp_level_step_coins', 0, 'قيمة رفع المستوى');
   intField(patch.levelMax, 'cp_level_max', 1, 'أقصى مستوى');
   if (patch.levelNames !== undefined) {
@@ -240,7 +244,7 @@ export async function adminLockCp(targetUserId: number, ctx: AdminCtx, db: any =
 
 export async function getUserCpOverview(targetUserId: number, db: any = prisma) {
   const [user, unlock, policy, settings, pairs, pending, history, cpEvents] = await Promise.all([
-    db.user.findUnique({ where: { id: targetUserId }, select: { ...USER_SELECT, cpFeaturedPartnerId: true } }),
+    db.user.findUnique({ where: { id: targetUserId }, select: { ...USER_SELECT, cpFeaturedPartnerId: true, cpLocked: true, cpLockedAt: true } }),
     db.cpUnlock.findUnique({ where: { userId: targetUserId } }),
     resolveCpUnlockPolicy(targetUserId, db),
     readCpSettings(db),
@@ -290,12 +294,13 @@ export async function getUserCpOverview(targetUserId: number, db: any = prisma) 
   }));
   const pairRows = pairs.map((p: any) => {
     const partner = p.userAId === targetUserId ? p.userB : p.userA;
-    const lvl = computeCpLevel({ cpValue: p.cpValue, createdAt: p.createdAt, levelOverride: p.levelOverride }, settings);
+    const lvl = computeCpLevel({ cpValue: p.cpValue, createdAt: p.createdAt, startedAt: p.startedAt, levelOverride: p.levelOverride }, settings);
     return {
       pairId: p.id,
       partner,
       giftId: p.giftId,
       createdAt: p.createdAt,
+      startedAt: p.startedAt ?? null,
       cpValue: p.cpValue,
       levelOverride: p.levelOverride,
       level: lvl.level,
@@ -307,6 +312,7 @@ export async function getUserCpOverview(targetUserId: number, db: any = prisma) 
   });
   return {
     user,
+    cpLocked: !!user.cpLocked,
     unlock,
     policy: { mode: policy.mode, feeCoins: policy.feeCoins, policySource: policy.policySource, grant: policy.grant },
     featuredPartnerId: user.cpFeaturedPartnerId ?? null,
@@ -347,6 +353,8 @@ export async function adminSetFeatured(targetUserId: number, partnerId: number |
 }
 
 export interface PairPatch {
+  /** Whole days of relationship; sets startedAt so days-since == N. */
+  days?: number;
   cpValue?: number;
   levelOverride?: number | null;
 }
@@ -359,6 +367,11 @@ export async function adminUpdatePair(pairId: number, patch: PairPatch, ctx: Adm
     const v = Math.floor(Number(patch.cpValue));
     if (!Number.isFinite(v) || v < 0) throw new CpError('INVALID_VALUE', 'قيمة CP غير صالحة');
     data.cpValue = v;
+  }
+  if (patch.days !== undefined) {
+    const d = Number(patch.days);
+    if (!Number.isInteger(d) || d < 0 || d > 36500) throw new CpError('INVALID_VALUE', 'عدد الأيام غير صالح');
+    data.startedAt = new Date(Date.now() - d * 86_400_000);
   }
   if (patch.levelOverride !== undefined) {
     if (patch.levelOverride === null) data.levelOverride = null;
@@ -377,13 +390,97 @@ export async function adminUpdatePair(pairId: number, patch: PairPatch, ctx: Adm
       targetUserId: before.userAId,
       targetType: 'cp_pair',
       targetId: pairId,
-      before: { cpValue: before.cpValue, levelOverride: before.levelOverride, userBId: before.userBId },
-      after: { cpValue: after.cpValue, levelOverride: after.levelOverride, userBId: after.userBId },
+      before: { cpValue: before.cpValue, levelOverride: before.levelOverride, userBId: before.userBId, days: daysSince(before.startedAt ?? before.createdAt) },
+      after: { cpValue: after.cpValue, levelOverride: after.levelOverride, userBId: after.userBId, days: daysSince(after.startedAt ?? after.createdAt) },
       ip: ctx.ip,
     },
     db,
   );
   return after;
+}
+
+/** Real CP lock / unlock for one user (flag on users, not cp_unlocks). */
+export async function adminSetCpLock(targetUserId: number, locked: boolean, ctx: AdminCtx, db: any = prisma) {
+  const before = await db.user.findUnique({ where: { id: targetUserId }, select: { id: true, cpLocked: true } });
+  if (!before) throw new CpError('USER_NOT_FOUND', 'المستخدم غير موجود', 404);
+  await db.user.update({
+    where: { id: targetUserId },
+    data: locked
+      ? { cpLocked: true, cpLockedAt: new Date(), cpLockedById: ctx.adminId }
+      : { cpLocked: false, cpLockedAt: null, cpLockedById: null },
+  });
+  await recordAdminAudit(
+    {
+      adminId: ctx.adminId,
+      action: locked ? AUDIT_ACTIONS.CP_USER_LOCK : AUDIT_ACTIONS.CP_USER_UNLOCK,
+      targetUserId,
+      targetType: 'user',
+      targetId: targetUserId,
+      before: { cpLocked: !!before.cpLocked },
+      after: { cpLocked: locked },
+      ip: ctx.ip,
+    },
+    db,
+  );
+  return { cpLocked: locked };
+}
+
+/**
+ * "ربط اتنين CP" — the admin pairs two users directly. No coins, no gift.
+ * cpLocked is ignored (admin action) but reported back as a warning.
+ */
+export async function adminLinkPair(
+  input: { userA: unknown; userB: unknown; by?: 'id' | 'displayId' | 'auto'; days?: unknown },
+  ctx: AdminCtx,
+  db: any = prisma,
+) {
+  const by = input.by === 'id' || input.by === 'displayId' ? input.by : 'auto';
+  const a = await resolveUser(input.userA, by, db);
+  const b = await resolveUser(input.userB, by, db);
+  if (a.id === b.id) throw new CpError('SELF_CP', 'لا يمكن ربط المستخدم بنفسه');
+  let startedAt: Date | null = null;
+  if (input.days !== undefined && input.days !== null && input.days !== '') {
+    const d = Number(input.days);
+    if (!Number.isInteger(d) || d < 0 || d > 36500) throw new CpError('INVALID_VALUE', 'عدد الأيام غير صالح');
+    startedAt = new Date(Date.now() - d * 86_400_000);
+  }
+  const [lo, hi] = a.id < b.id ? [a, b] : [b, a];
+  const run = async (tx: any) => {
+    const existing = await tx.cpPair.findUnique({ where: { userAId_userBId: { userAId: lo.id, userBId: hi.id } } });
+    if (existing) throw new CpError('PAIR_EXISTS', 'المستخدمان مرتبطان CP بالفعل', 409);
+    const pair = await tx.cpPair.create({
+      data: { userAId: lo.id, userBId: hi.id, giftId: null, cpValue: 0, ...(startedAt ? { startedAt } : {}) },
+    });
+    const cancelled = await tx.cpRequest.updateMany({
+      where: {
+        status: 'pending',
+        OR: [
+          { senderId: lo.id, recipientId: hi.id },
+          { senderId: hi.id, recipientId: lo.id },
+        ],
+      },
+      data: { status: 'cancelled', resolvedAt: new Date() },
+    });
+    await pinFeaturedIfUnset(lo.id, hi.id, tx);
+    await recordAdminAudit(
+      {
+        adminId: ctx.adminId,
+        action: AUDIT_ACTIONS.CP_PAIR_LINK,
+        targetUserId: lo.id,
+        targetType: 'cp_pair',
+        targetId: pair.id,
+        before: null,
+        after: { userAId: lo.id, userBId: hi.id, days: startedAt ? daysSince(startedAt) : 0, cancelledRequests: cancelled.count },
+        ip: ctx.ip,
+      },
+      tx,
+    );
+    return { pair, cancelledRequests: cancelled.count };
+  };
+  const out = typeof db.$transaction === 'function' ? await db.$transaction(run) : await run(db);
+  const flags = await db.user.findMany({ where: { id: { in: [lo.id, hi.id] } }, select: { id: true, cpLocked: true } });
+  const warnings = flags.filter((u: any) => u.cpLocked).map((u: any) => `CP مقفول على المستخدم ${u.id === a.id ? a.displayId : b.displayId}`);
+  return { ...out, users: [lo, hi], warnings };
 }
 
 export async function adminDeletePair(pairId: number, ctx: AdminCtx, db: any = prisma) {

@@ -5,7 +5,7 @@ import prisma from '../utils/prisma';
 import { createNotification } from './notification.service';
 import { sendGiftAtomic } from '../gifts/giftService';
 import { flushGiftDeliveries, emitGiftAnnouncement } from '../gifts/controller';
-import { CpError, assertCpUnlocked, computeCpLevel, readCpSettings } from './cpUnlock.service';
+import { CpError, assertCpUnlocked, assertNotCpLocked, chargeCpAcceptFee, computeCpLevel, readCpSettings } from './cpUnlock.service';
 import {
   cpPointsFor,
   isCpGift,
@@ -109,6 +109,11 @@ export async function createCpRequest(input: CreateCpRequestInput) {
     return sendCpGiftToPartner(input, already.id, gift, quantity);
   }
 
+  // Real CP lock: no NEW invitation from or to a locked account (existing
+  // partners were handled above and keep working).
+  await assertNotCpLocked(input.senderId, 'self');
+  await assertNotCpLocked(input.recipientId, 'other');
+
   // SPEC52 #34 — only a gift marked "تفعيل CP" may create a relationship.
   // Refused before anything is reserved or charged.
   if (!canActivateCp(gift as any)) {
@@ -148,6 +153,7 @@ export async function createCpRequest(input: CreateCpRequestInput) {
       totalCoins,
       senderId: input.senderId,
       senderName: sender.name,
+      acceptFeeCoins: (await readCpSettings().catch(() => null))?.acceptFeeCoins ?? 0,
     },
   }).catch((e) => console.warn('[cp] request notification failed:', e));
 
@@ -158,7 +164,7 @@ export async function createCpRequest(input: CreateCpRequestInput) {
 async function levelOf(pairId: number, db: any = prisma) {
   const [pair, settings] = await Promise.all([db.cpPair.findUnique({ where: { id: pairId } }), readCpSettings(db)]);
   if (!pair) return null;
-  return computeCpLevel({ cpValue: pair.cpValue, createdAt: pair.createdAt, levelOverride: pair.levelOverride }, settings);
+  return computeCpLevel({ cpValue: pair.cpValue, createdAt: pair.createdAt, startedAt: pair.startedAt, levelOverride: pair.levelOverride }, settings);
 }
 
 /**
@@ -297,6 +303,10 @@ export async function acceptCpRequest(requestId: number, recipientId: number, co
   const gift = await db.gift.findUnique({ where: { id: request.giftId } });
   if (!isCpGift(gift) || !canActivateCp(gift)) throw new CpError('INVALID_GIFT', 'هدية التفعيل غير صالحة');
 
+  // Real CP lock: neither side may complete a new pairing while locked.
+  await assertNotCpLocked(request.recipientId, 'self', db);
+  await assertNotCpLocked(request.senderId, 'other', db);
+
   // Claim the invitation BEFORE any coins move: of two taps (or an accept
   // racing a reject/cancel) exactly one gets here, so the gift can never be
   // charged or counted twice.
@@ -305,6 +315,12 @@ export async function acceptCpRequest(requestId: number, recipientId: number, co
     data: { status: 'accepting' },
   });
   if (claimed.count === 0) throw new CpError('ALREADY_RESOLVED', 'تم الرد على هذا الطلب بالفعل');
+
+  // رسوم قبول CP: the recipient pays (burned) in the SAME transaction as the
+  // claim. A guarded decrement can't go negative; if it fails the throw rolls
+  // the claim back so the request stays pending and nothing is charged. A
+  // retry is a replay of the gift operation, so the fee is never taken twice.
+  await chargeCpAcceptFee(recipientId, db);
 
   // One transaction with the claim above: if the gift fails (e.g. the sender
   // can no longer afford it) the whole accept rolls back and the invitation is
@@ -513,14 +529,15 @@ export async function listCpPartners(userId: number) {
   const rows = pairs.map((p) => {
     const partner = p.userAId === userId ? p.userB : p.userA;
     const lvl = computeCpLevel(
-      { cpValue: p.cpValue, createdAt: p.createdAt, levelOverride: p.levelOverride },
+      { cpValue: p.cpValue, createdAt: p.createdAt, startedAt: p.startedAt, levelOverride: p.levelOverride },
       cpSettings,
     );
     return {
       pairId: p.id,
       partner,
       gift: p.giftId ? giftById.get(p.giftId) ?? null : null,
-      createdAt: p.createdAt,
+      // The relationship start the app counts days from (admin-editable).
+      createdAt: p.startedAt ?? p.createdAt,
       // Server-side level (2026-09-22). The app used to derive LV from days on
       // the device; it now prefers these and only falls back when absent.
       level: lvl.level,
@@ -590,6 +607,7 @@ export async function removeCpPair(userId: number, partnerId: number) {
 
 /** Invitations still waiting on this user, newest first. */
 export async function listPendingCpRequests(userId: number) {
+  const acceptFeeCoins = (await readCpSettings()).acceptFeeCoins ?? 0;
   const rows = await prisma.cpRequest.findMany({
     where: { recipientId: userId, status: 'pending' },
     orderBy: { createdAt: 'desc' },
@@ -610,6 +628,8 @@ export async function listPendingCpRequests(userId: number) {
     quantity: r.quantity,
     totalCoins: r.totalCoins,
     rejectFeeCoins: Math.floor(r.totalCoins * CP_REJECT_FEE_RATE),
+    // What the recipient pays to accept (0 = free).
+    acceptFeeCoins,
     roomId: r.roomId,
     createdAt: r.createdAt,
   }));
@@ -651,8 +671,8 @@ export async function listTopCpPairs(limit = 30) {
         badgeUrl: lv.badgeUrl ?? null,
         cpXp: Number(p.cpValue ?? 0),
         cpCoins: Number(p.cpCoins ?? 0),
-        levelReachedAt: (p.levelReachedAt ?? p.createdAt)?.toISOString?.() ?? null,
-        createdAt: p.createdAt,
+        levelReachedAt: (p.levelReachedAt ?? p.startedAt ?? p.createdAt)?.toISOString?.() ?? null,
+        createdAt: p.startedAt ?? p.createdAt,
         userA: withNameStyle({ ...p.userA, vipExpiresAt: undefined, ...(p.userA?.vipExpiresAt ? { vipExpiresAt: p.userA.vipExpiresAt } : {}) }),
         userB: withNameStyle({ ...p.userB, vipExpiresAt: undefined, ...(p.userB?.vipExpiresAt ? { vipExpiresAt: p.userB.vipExpiresAt } : {}) }),
       };

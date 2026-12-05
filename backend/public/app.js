@@ -3722,6 +3722,7 @@ Object.assign(window, {
 // Not the old "قوة الحساب" cp_per_coin setting in الإعدادات.
 // ============================================================
 let cpCurrentUserId = null;     // row id of the user shown in "بيانات CP لمستخدم"
+let cpCurrentLocked = false;     // real CP lock state of that user
 let cpAuditLastId = null;       // pagination cursor for سجل العمليات
 
 const CP_UNLOCK_SOURCE_LABELS = {
@@ -3742,6 +3743,9 @@ const AUDIT_ACTION_LABELS = {
   CP_GRANT_REVOKE:  "سحب صلاحية CP",
   CP_UNLOCK_ADMIN:  "فتح CP بواسطة مسؤول",
   CP_LOCK_ADMIN:    "قفل CP",
+  CP_USER_LOCK:     "قفل CP حقيقي للمستخدم",
+  CP_USER_UNLOCK:   "فك قفل CP للمستخدم",
+  CP_PAIR_LINK:     "ربط اتنين CP",
   CP_FEATURED_SET:  "تغيير المستخدم الظاهر",
   CP_PAIR_UPDATE:   "تعديل زوج CP",
   CP_PAIR_DELETE:   "فك زوج CP",
@@ -3782,6 +3786,7 @@ async function loadCpPolicy() {
   const p = (await apiFetch("/admin-dashboard/cp/policy"))?.data ?? {};
   document.getElementById("cpPolicyMode").value = p.unlockMode === "fee" ? "fee" : "free";
   document.getElementById("cpPolicyFee").value = p.unlockFeeCoins ?? 0;
+  document.getElementById("cpPolicyAcceptFee").value = p.acceptFeeCoins ?? 0;
   document.getElementById("cpPolicyStep").value = p.levelStepCoins ?? 0;
   document.getElementById("cpPolicyMax").value = p.levelMax ?? 5;
   document.getElementById("cpPolicyNames").value = (p.levelNames || []).join(", ");
@@ -3799,6 +3804,7 @@ async function saveCpPolicy() {
   const body = {
     unlockMode,
     unlockFeeCoins,
+    acceptFeeCoins: Number(cpVal("cpPolicyAcceptFee") || 0),
     levelStepCoins: Number(cpVal("cpPolicyStep") || 0),
     levelMax: Number(cpVal("cpPolicyMax") || 5),
     levelNames: cpVal("cpPolicyNames"),
@@ -3895,6 +3901,7 @@ async function loadCpUser(rowId) {
   document.getElementById("cpUserSummary").innerHTML = [
     `<span class="badge badge-admin">${cpUserLabel(d.user)}</span>`,
     `<span class="badge">الرصيد: ${num(d.user.coinsBalance)} كوينز</span>`,
+    d.cpLocked ? `<span class="badge badge-rejected">CP مقفول (قفل حقيقي)</span>` : "",
     u
       ? `<span class="badge badge-approved">CP مفتوح — ${escapeHtml(CP_UNLOCK_SOURCE_LABELS[u.source] || u.source)}${u.paidCoins ? ` · دفع ${num(u.paidCoins)}` : ""} · ${fmtDate(u.createdAt)}</span>`
       : `<span class="badge badge-rejected">CP مقفول</span>`,
@@ -3903,14 +3910,20 @@ async function loadCpUser(rowId) {
     `<span class="badge">دعوات معلّقة: ${num((d.pendingRequests || []).length)}</span>`,
   ].join(" ");
   document.getElementById("cpUnlockBtn").style.display = u ? "none" : "";
-  document.getElementById("cpLockBtn").style.display = u ? "" : "none";
+  cpCurrentLocked = !!d.cpLocked;
+  const lockBtn = document.getElementById("cpLockBtn");
+  lockBtn.style.display = "";
+  lockBtn.textContent = cpCurrentLocked ? "فك قفل CP" : "قفل CP";
+  lockBtn.className = cpCurrentLocked ? "btn btn-ok" : "btn btn-bad";
 
   const pairs = d.pairs || [];
   document.querySelector("#cpPairsTable tbody").innerHTML = pairs.length
     ? pairs.map((p) => `
       <tr>
         <td>${cpUserLabel(p.partner)}</td>
-        <td>${fmtDate(p.createdAt).slice(0, 10)} <span class="cell-muted">(${num(p.days)} يوم)</span></td>
+        <td>${fmtDate(p.startedAt || p.createdAt).slice(0, 10)}</td>
+        <td><input id="cpPairDays_${Number(p.pairId)}" type="number" min="0" step="1" class="form-input form-input--sm" style="width:80px" value="${Number(p.days) || 0}" />
+          <button class="btn btn-sm btn-outline" onclick="saveCpPairDays(${Number(p.pairId)})">حفظ الأيام</button></td>
         <td><strong>LV.${num(p.level)}</strong> ${escapeHtml(p.levelName || "")} <span class="cell-muted">${CP_LEVEL_BASIS_LABELS[p.levelBasis] || ""}</span></td>
         <td><input id="cpPairValue_${Number(p.pairId)}" type="number" min="0" class="form-input form-input--sm" style="width:110px" value="${Number(p.cpValue) || 0}" /></td>
         <td><input id="cpPairLevel_${Number(p.pairId)}" type="number" min="1" class="form-input form-input--sm" style="width:90px" placeholder="تلقائي" value="${p.levelOverride == null ? "" : Number(p.levelOverride)}" /></td>
@@ -3922,7 +3935,7 @@ async function loadCpUser(rowId) {
           <button class="btn btn-sm btn-bad" onclick="deleteCpPair(${Number(p.pairId)})">فك الارتباط</button>
         </td>
       </tr>`).join("")
-    : `<tr><td colspan="7" class="cell-muted">لا يوجد ارتباط CP لهذا المستخدم</td></tr>`;
+    : `<tr><td colspan="8" class="cell-muted">لا يوجد ارتباط CP لهذا المستخدم</td></tr>`;
 
   const log = d.cpGiftLog || [];
   document.querySelector("#cpGiftLogTable tbody").innerHTML = log.length
@@ -3955,13 +3968,49 @@ async function cpAdminUnlock() {
   } catch (e) { showToast("خطأ: " + e.message); }
 }
 
+// Real CP lock (users.cpLocked): no new CP requests sent, received or accepted.
 async function cpAdminLock() {
   if (!cpCurrentUserId) return;
-  if (!(await cpConfirm("قفل CP", "المستخدم مش هيقدر يبعت دعوات CP جديدة. الارتباطات الحالية هتفضل، ومفيش استرجاع لأي رسوم اتدفعت. متأكد؟"))) return;
+  const unlocking = cpCurrentLocked;
+  const ok = await cpConfirm(
+    unlocking ? "فك قفل CP" : "قفل CP",
+    unlocking
+      ? "المستخدم هيقدر يبعت ويستقبل ويقبل CP تاني. متأكد؟"
+      : "المستخدم مش هيقدر يبعت ولا يستقبل ولا يقبل CP جديد. الارتباطات الحالية والهدايا بين الشريكين هتفضل شغالة. متأكد؟",
+  );
+  if (!ok) return;
   try {
-    await apiFetch(`/admin-dashboard/cp/users/${cpCurrentUserId}/unlock?by=id`, "DELETE");
-    showToast("✓ تم قفل CP");
+    await apiFetch(`/admin-dashboard/cp/users/${cpCurrentUserId}/lock?by=id`, unlocking ? "DELETE" : "POST");
+    showToast(unlocking ? "✓ تم فك قفل CP" : "✓ تم قفل CP");
     await Promise.all([loadCpUser(cpCurrentUserId), loadCpAudit()]);
+  } catch (e) { showToast("خطأ: " + e.message); }
+}
+
+async function saveCpPairDays(pairId) {
+  const v = cpVal(`cpPairDays_${pairId}`);
+  if (v === "" || !Number.isInteger(Number(v)) || Number(v) < 0) return showToast("عدد الأيام لازم يكون رقم صحيح 0 أو أكتر");
+  try {
+    await apiFetch(`/admin-dashboard/cp/pairs/${pairId}`, "PATCH", { days: Number(v) });
+    showToast("✓ تم تعديل الأيام");
+    await Promise.all([loadCpUser(cpCurrentUserId), loadCpAudit()]);
+  } catch (e) { showToast("خطأ: " + e.message); }
+}
+
+async function cpAdminLink() {
+  const userA = cpVal("cpLinkA");
+  const userB = cpVal("cpLinkB");
+  const days = cpVal("cpLinkDays");
+  if (!userA || !userB) return showToast("اكتب رقم الشخصين");
+  if (days !== "" && (!Number.isInteger(Number(days)) || Number(days) < 0)) return showToast("عدد الأيام غير صالح");
+  if (!(await cpConfirm("ربط اتنين CP", `هيتم ربط ${userA} و ${userB} CP من غير خصم كوينز. متأكد؟`))) return;
+  try {
+    const r = (await apiFetch("/admin-dashboard/cp/pairs", "POST", { userA, userB, by: "displayId", ...(days !== "" ? { days: Number(days) } : {}) }))?.data;
+    showToast("✓ تم الربط" + ((r?.warnings || []).length ? " — تنبيه: " + r.warnings.join("، ") : ""));
+    document.getElementById("cpLinkA").value = "";
+    document.getElementById("cpLinkB").value = "";
+    document.getElementById("cpLinkDays").value = "";
+    await loadCpAudit();
+    if (cpCurrentUserId) await loadCpUser(cpCurrentUserId);
   } catch (e) { showToast("خطأ: " + e.message); }
 }
 

@@ -151,6 +151,10 @@ class _CpRequestDialogState extends State<CpRequestDialog> {
                   _line(tr('الهدية', 'Gift'), '${r.giftName}${r.quantity > 1 ? ' ×${r.quantity}' : ''}'),
                   const SizedBox(height: 6),
                   _line(tr('القيمة', 'Value'), tr('${r.totalCoins} كوينز', '${r.totalCoins} coins')),
+                  if (r.acceptFeeCoins > 0) ...[
+                    const SizedBox(height: 6),
+                    _line(tr('رسوم القبول عليك', 'Accept fee (you pay)'), tr('${r.acceptFeeCoins} كوينز', '${r.acceptFeeCoins} coins')),
+                  ],
                   if (r.rejectFeeCoins > 0) ...[
                     const SizedBox(height: 6),
                     _line(tr('عند الرفض يُخصم من المُرسل', 'Charged to the sender if declined'), tr('${r.rejectFeeCoins} كوينز', '${r.rejectFeeCoins} coins')),
@@ -174,7 +178,11 @@ class _CpRequestDialogState extends State<CpRequestDialog> {
                     height: 16,
                     child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                   )
-                : Text(tr('قبول', 'Accept'), style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                : Text(
+                    r.acceptFeeCoins > 0
+                        ? tr('قبول (${r.acceptFeeCoins} كوينز)', 'Accept (${r.acceptFeeCoins} coins)')
+                        : tr('قبول', 'Accept'),
+                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
           ),
         ],
       ),

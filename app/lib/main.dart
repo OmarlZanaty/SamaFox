@@ -221,6 +221,7 @@ class _SamaFoxAppState extends ConsumerState<SamaFoxApp> with WidgetsBindingObse
               // the server is what actually charges it.
               rejectFeeCoins:
                   (((payload['totalCoins'] as num?)?.toInt() ?? 0) * 0.3).floor(),
+              acceptFeeCoins: (payload['acceptFeeCoins'] as num?)?.toInt() ?? 0,
             ),
           );
         }

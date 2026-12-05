@@ -325,6 +325,9 @@ class CpRequest {
   /// understands that refusing is not free for the other person.
   final int rejectFeeCoins;
 
+  /// What the RECIPIENT pays to accept (0 = free). Enforced by the server.
+  final int acceptFeeCoins;
+
   const CpRequest({
     required this.id,
     required this.senderId,
@@ -335,6 +338,7 @@ class CpRequest {
     required this.quantity,
     required this.totalCoins,
     required this.rejectFeeCoins,
+    this.acceptFeeCoins = 0,
   });
 
   factory CpRequest.fromJson(Map<String, dynamic> json) {
@@ -350,6 +354,7 @@ class CpRequest {
       quantity: (json['quantity'] as num?)?.toInt() ?? 1,
       totalCoins: (json['totalCoins'] as num?)?.toInt() ?? 0,
       rejectFeeCoins: (json['rejectFeeCoins'] as num?)?.toInt() ?? 0,
+      acceptFeeCoins: (json['acceptFeeCoins'] as num?)?.toInt() ?? 0,
     );
   }
 }
