@@ -363,6 +363,15 @@ export async function acceptCpRequest(requestId: number, recipientId: number, co
     where: { id: request.id },
     data: { status: 'accepted', resolvedAt: new Date() },
   });
+  // They are partners now: an invitation still open the other way round is
+  // moot. Left pending, accepting it later would charge its gift and the
+  // accept fee a second time for a pair that already exists. Nothing was
+  // charged for it yet (invitations are charged on resolution), so cancelling
+  // costs nobody anything.
+  await db.cpRequest.updateMany({
+    where: { senderId: request.recipientId, recipientId: request.senderId, status: 'pending' },
+    data: { status: 'cancelled', resolvedAt: new Date() },
+  });
 
   const [sender, recipient] = await Promise.all([
     db.user.findUnique({
