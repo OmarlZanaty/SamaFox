@@ -80,3 +80,67 @@ test('seat holders come from the map regardless of lease status or expiry', () =
   assert.deepEqual(seatHolders(seats), new Set());
   assert.equal(seats.leases.size, 0);
 });
+
+// 2026-12-05, room 242: an occupant talking on the mic showed the "lost
+// connection" overlay because his heartbeats came from a live socket the room
+// session was not bound to, and were dropped.
+test('liveness from the session socket renews the lease', () => {
+  const { livenessAction } = loadSeatLease();
+  assert.equal(livenessAction({
+    rid: 242, admittedRoom: 242, socketId: 'new',
+    session: { socketId: 'new', roomId: 242 }, sessionSocketLive: true,
+  }), 'renew');
+});
+
+test('a live socket of an admitted user adopts a session bound to a dead socket', () => {
+  const { livenessAction } = loadSeatLease();
+  // token-refresh rebuild: session still on the old, closed socket
+  assert.equal(livenessAction({
+    rid: 242, admittedRoom: 242, socketId: 'new',
+    session: { socketId: 'old', roomId: 242 }, sessionSocketLive: false,
+  }), 'adopt');
+  // server restart: sessions are in memory, none survived
+  assert.equal(livenessAction({
+    rid: 242, admittedRoom: 242, socketId: 'new', session: undefined, sessionSocketLive: false,
+  }), 'adopt');
+  // stale session for another room while the user is admitted here
+  assert.equal(livenessAction({
+    rid: 242, admittedRoom: 242, socketId: 'new',
+    session: { socketId: 'new', roomId: 7 }, sessionSocketLive: false,
+  }), 'adopt');
+});
+
+test('liveness never adopts for a room the user is not admitted to', () => {
+  const { livenessAction } = loadSeatLease();
+  for (const admittedRoom of [undefined, 7]) {
+    assert.equal(livenessAction({
+      rid: 242, admittedRoom, socketId: 'new', session: undefined, sessionSocketLive: false,
+    }), 'ignore');
+  }
+  assert.equal(livenessAction({
+    rid: 0, admittedRoom: 0, socketId: 'new', session: undefined, sessionSocketLive: false,
+  }), 'ignore');
+});
+
+test('a second live device does not steal the session from the first', () => {
+  const { livenessAction } = loadSeatLease();
+  assert.equal(livenessAction({
+    rid: 242, admittedRoom: 242, socketId: 'tablet',
+    session: { socketId: 'phone', roomId: 242 }, sessionSocketLive: true,
+  }), 'ignore');
+});
+
+test('a restored (held) lease goes back to occupied on the first renew', (t) => {
+  const { LeasedSeats, SEAT_LEASE_MS } = loadSeatLease();
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const seats = new LeasedSeats(() => '');
+  seats.set(6, 1558);
+  seats.leases.set(6, { userId: 1558, sessionId: '', status: 'held', lastHeartbeat: 500, leaseExpiresAt: 500 + SEAT_LEASE_MS });
+  now = 60_000;
+  assert.equal(seats.renew(1558, 'adopted-session'), true);
+  assert.deepEqual(seats.leases.get(6), {
+    userId: 1558, sessionId: 'adopted-session', status: 'occupied',
+    lastHeartbeat: 60_000, leaseExpiresAt: 60_000 + SEAT_LEASE_MS,
+  });
+});

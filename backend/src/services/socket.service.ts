@@ -1,6 +1,6 @@
 import { MIN_ROOM_SEATS, MAX_ROOM_SEATS } from '../utils/roomSeats';
 import { seatsAboveMax, moveRejection, shouldReconcileMute } from './seatRules';
-import { LeasedSeats, SeatLease, SEAT_LEASE_MS, SEAT_STALE_MS, seatHolders } from './seatLease';
+import { LeasedSeats, SeatLease, SEAT_LEASE_MS, SEAT_STALE_MS, seatHolders, livenessAction } from './seatLease';
 import { roomEmojiOutcome } from './roomEmojiOutcome';
 import { customEmojiForSend } from '../emoji/emoji.service';
 import { sessionFor, joinRoomSession, sessionHeartbeat, sessionDisconnected, sessionSeat, endRoomSession, reconcileRoomSessions, LeaveReason } from './roomSession.service';
@@ -1158,6 +1158,57 @@ function holdForReconnect(io: Server, uid: number) {
   }, delay);
   timer.unref?.();
   pendingRoomRelease.set(uid, timer);
+}
+
+/** A connected socket of `uid` inside room:<rid>, other than `exceptSid`. */
+function liveRoomSocketOf(uid: number, rid: number, exceptSid?: string): AuthenticatedSocket | undefined {
+  for (const sid of _io?.sockets.adapter.rooms.get(`room:${rid}`) ?? []) {
+    if (sid === exceptSid) continue;
+    const s = _io!.sockets.sockets.get(sid) as AuthenticatedSocket | undefined;
+    if (s?.connected && Number(s.data?.userId) === uid) return s;
+  }
+  return undefined;
+}
+
+function sessionSocketLive(uid: number, rid: number): boolean {
+  const sid = sessionFor(uid)?.socketId;
+  const s = sid ? _io?.sockets.sockets.get(sid) : undefined;
+  return !!s?.connected && s.rooms.has(`room:${rid}`);
+}
+
+/**
+ * Proof of life from `socket` (see livenessAction in seatLease.ts): renew the
+ * user's seat lease, first rebinding the room session to this socket when it
+ * points at a socket that is gone. A seat that was "held" goes back to
+ * occupied for the whole room right away.
+ */
+function applyLiveness(io: Server, socket: AuthenticatedSocket, uid: number, rid: number, why: string) {
+  const session = sessionFor(uid);
+  const action = livenessAction({
+    rid,
+    admittedRoom: userCurrentRoom.get(uid),
+    socketId: socket.id,
+    session,
+    sessionSocketLive: sessionSocketLive(uid, rid),
+  });
+  if (action === 'ignore') return null;
+  // Admitted to this room (userCurrentRoom, the same rule as mayListen), so
+  // this socket belongs in it whether or not it ever sent join_room.
+  socket.join(`room:${rid}`);
+  if (action === 'adopt') {
+    cancelPendingRelease(uid);
+    joinRoomSession(uid, rid, socket.id, undefined, `adopted:${why}`);
+    for (const [sn, occupant] of getSeats(rid)) if (occupant === uid) sessionSeat(uid, sn);
+    console.log('[seat lease] adopted live socket', { uid, rid, sid: socket.id, why });
+  }
+  const seats = getSeats(rid);
+  const wasHeld = [...seats.leases.values()].some(l => l.userId === uid && l.status === 'held');
+  seats.renew(uid, sessionFor(uid)!.id);
+  if (wasHeld || action === 'adopt') {
+    void publishGuard.sync(rid);
+    emitRoomState(io, rid).catch(console.error);
+  }
+  return action;
 }
 
 // ── Room state across a restart ────────────────────────────────────────────
@@ -3272,24 +3323,27 @@ socket.on('webrtc_ice_candidate', ({ to, candidate, roomId }: any) => {
     socket.conn.on('packet', (packet: { type: string }) => {
       if (packet.type !== 'pong' || socket.data.seatLeaseVersion === 1) return;
       const uid = socket.userId;
-      const session = uid ? sessionFor(uid) : null;
-      if (!uid || !session || session.socketId !== socket.id || !socket.rooms.has(`room:${session.roomId}`)) return;
-      getSeats(session.roomId).renew(uid, session.id);
+      const rid = uid ? userCurrentRoom.get(uid) : undefined;
+      // A pong names no room: only a socket already inside the admitted room
+      // counts (a home-screen socket of the same user must not).
+      if (!uid || !rid || !socket.rooms.has(`room:${rid}`)) return;
+      if (!applyLiveness(io, socket, uid, rid, 'pong')) return;
       sessionHeartbeat(uid, socket.id, undefined);
     });
 
     socket.on('seat_heartbeat', async (payload: any = {}) => {
       const uid = socket.userId;
       const rid = toInt(payload?.roomId);
-      if (!uid || !rid || userCurrentRoom.get(uid) !== rid || !socket.rooms.has(`room:${rid}`)) return;
-      const session = sessionFor(uid);
-      if (!session || session.socketId !== socket.id || session.roomId !== rid) return;
+      if (!uid || !rid) return;
       sweepSeatLeases(io);
+      // Any live socket of a user admitted to this room proves he is here,
+      // whether or not it re-sent join_room (see livenessAction).
+      if (!applyLiveness(io, socket, uid, rid, 'heartbeat')) return;
+      // It sends seat_heartbeat, so it is a lease-v1 client even when it never
+      // sent the join_room that would have said so.
+      socket.data.seatLeaseVersion = 1;
       const seats = getSeats(rid);
-      const wasHeld = [...seats.leases.values()].some(l => l.userId === uid && l.status === 'held');
-      seats.renew(uid, session.id);
       sessionHeartbeat(uid, socket.id, payload.voiceState);
-      if (wasHeld) { void publishGuard.sync(rid); emitRoomState(io, rid).catch(console.error); }
 
       // Reconcile the mic icon with what the phone says (weak network can drop
       // toggle_mute). Only on a real change, never against admin/force mutes,
@@ -3363,7 +3417,16 @@ socket.on('webrtc_ice_candidate', ({ to, candidate, roomId }: any) => {
         void emitVoiceUsers(io, rid);
         void buildRoomUsers(io, rid).then(users => io.to(`room:${rid}`).emit('room_users', { roomId: rid, users, membersCount: visibleRoomCount(rid) })).catch(console.error);
       }
-      if (sessionDisconnected(uid, socket.id, String(reason))) holdForReconnect(io, uid);
+      if (sessionDisconnected(uid, socket.id, String(reason))) {
+        // The socket that owned the session died, but a newer one of the same
+        // user is already back inside the room (a token-refresh rebuild
+        // connects the new socket before the old one's disconnect lands):
+        // that is not a lost connection, so move the session instead of
+        // flagging the seat "held".
+        const other = rid ? liveRoomSocketOf(uid, rid, socket.id) : undefined;
+        if (rid && other) applyLiveness(io, other, uid, rid, 'disconnect');
+        else holdForReconnect(io, uid);
+      }
       // Another device/tab of the same user is still connected → nothing to
       // tear down, they're demonstrably still here.
       if (!markOffline(uid, socket.id)) {

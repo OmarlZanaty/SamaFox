@@ -57,6 +57,43 @@ export class LeasedSeats extends Map<number, number> {
   }
 }
 
+/**
+ * What a liveness signal (seat_heartbeat, or an engine pong for old clients)
+ * from one socket does to the user's room session and seat lease.
+ *
+ * The lease used to be renewed ONLY by the socket the room session was bound
+ * to, and only `join_room` binds it. A phone whose socket was rebuilt twice in
+ * a row (the second reconnect broadcast was debounced away), a restarted
+ * server (sessions live in memory, none survive), or a room kept in the PiP
+ * bubble gets back into `room:<id>` through `user_joined_voice` /
+ * `init_room_seats` without a `join_room`. Its heartbeats then arrived on a
+ * live socket inside the room and were all dropped, so the seat went "held"
+ * 45 s later and stayed held for the whole 12 h lease while the occupant sat
+ * on the mic and talked (2026-12-05, room 242, users 1556/1558).
+ *
+ *  - renew:  the session already belongs to this socket.
+ *  - adopt:  the user is admitted to this room and this socket is live, but
+ *            the session is missing, elsewhere, or bound to a socket that is
+ *            gone: rebind the session to this socket, then renew.
+ *  - ignore: not admitted to this room, or another live socket of the same
+ *            user (second device) owns the session and renews it itself.
+ */
+export type LivenessAction = 'renew' | 'adopt' | 'ignore';
+export function livenessAction(p: {
+  rid: number;
+  admittedRoom: number | undefined;
+  socketId: string;
+  session: { socketId: string; roomId: number } | undefined;
+  /** The socket the session is bound to is connected and inside room:rid. */
+  sessionSocketLive: boolean;
+}): LivenessAction {
+  if (!p.rid || p.admittedRoom !== p.rid) return 'ignore';
+  const s = p.session;
+  if (s && s.roomId === p.rid && s.socketId === p.socketId) return 'renew';
+  if (s && s.roomId === p.rid && p.sessionSocketLive) return 'ignore';
+  return 'adopt';
+}
+
 export function seatHolders(seats: LeasedSeats): Set<number> {
   return new Set(seats.values());
 }
